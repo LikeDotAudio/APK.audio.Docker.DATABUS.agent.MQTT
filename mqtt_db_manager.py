@@ -18,6 +18,7 @@ import json
 import sqlite3
 import time
 import argparse
+import threading
 import paho.mqtt.client as mqtt
 
 # This file already LIVES in the exchange directory. Joining that name on again
@@ -43,11 +44,58 @@ DATABASE_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 DATABASE_FILE = os.environ.get("APK_MQTT_DB") or os.path.join(
     DATABASE_DIRECTORY, "mqtt_exchange.db")
 
+# ONE CONNECTION AND A COMMIT A SECOND, NOT A CONNECTION AND A COMMIT PER MESSAGE.
+# This logger subscribes to `#`, so it runs once for every message on the bus.
+# It used to open SQLite, insert and commit — an fsync — for each one, which on
+# an idle bench was the node's single largest cost (1.2 % of a core, measured
+# 2026-09-25, PLAN-3319.01) and grew with traffic. Rows now go into one open
+# connection and are committed together at most every COMMIT_EVERY_S, or at once
+# when COMMIT_ROWS pile up. What a crash can lose is the last second of a log
+# nobody replays; WAL keeps the file consistent either way.
+COMMIT_EVERY_S = float(os.environ.get("APK_MQTT_DB_COMMIT_S", "1.0"))
+COMMIT_ROWS = 500
+
+
 class MqttDatabaseManager:
     def __init__(self, database_path=DATABASE_FILE):
         self.database_path = database_path
         os.makedirs(os.path.dirname(database_path), exist_ok=True)
         self.init_database()
+        self._lock = threading.Lock()
+        self._writer = None
+        self._pending = 0
+        self._flusher = None
+
+    def _connection(self):
+        """The one long-lived writer connection, opened on first use."""
+        if self._writer is None:
+            self._writer = sqlite3.connect(self.database_path, check_same_thread=False)
+            self._writer.execute("PRAGMA journal_mode=WAL")
+            self._writer.execute("PRAGMA synchronous=NORMAL")
+        return self._writer
+
+    def flush(self):
+        """Commit whatever is pending. Safe to call from any thread."""
+        with self._lock:
+            if self._writer is not None and self._pending:
+                self._writer.commit()
+                self._pending = 0
+
+    def start_flusher(self):
+        """The background commit, every COMMIT_EVERY_S, for as long as the process lives."""
+        if self._flusher is not None:
+            return
+
+        def run():
+            while True:
+                time.sleep(COMMIT_EVERY_S)
+                try:
+                    self.flush()
+                except sqlite3.Error as e:
+                    print(f"⚠️ [DB Logging Error] commit: {e}")
+
+        self._flusher = threading.Thread(target=run, name="db-flusher", daemon=True)
+        self._flusher.start()
 
     def get_connection(self):
         return sqlite3.connect(self.database_path)
@@ -98,7 +146,8 @@ class MqttDatabaseManager:
             print("✅ Database schema initialized successfully.")
 
     def log_message(self, topic, payload_str, qos=0, retain=0):
-        with self.get_connection() as connection:
+        with self._lock:
+            connection = self._connection()
             cursor = connection.cursor()
             now = time.time()
             cursor.execute(
@@ -125,9 +174,13 @@ class MqttDatabaseManager:
                             )
             except Exception:
                 pass
-            connection.commit()
+            self._pending += 1
+            if self._pending >= COMMIT_ROWS:
+                connection.commit()
+                self._pending = 0
 
     def query_recent_logs(self, limit=20):
+        self.flush()
         with self.get_connection() as connection:
             cursor = connection.cursor()
             cursor.execute("SELECT topic, payload, received_at FROM mqtt_logs ORDER BY id DESC LIMIT ?", (limit,))
@@ -158,11 +211,14 @@ class MqttDatabaseSubscriber:
             print(f"⚠️ [DB Logging Error] {e}")
 
     def run(self):
+        self.db.start_flusher()
         try:
             self.client.connect(self.broker, self.port, 60)
             self.client.loop_forever()
         except KeyboardInterrupt:
             print("\n🛑 DB Logger stopped.")
+        finally:
+            self.db.flush()
 
 def main():
     parser = argparse.ArgumentParser(description="Bare Metal MQTT Database Manager")
