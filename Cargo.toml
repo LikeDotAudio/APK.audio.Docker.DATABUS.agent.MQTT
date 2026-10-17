@@ -4,14 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 # ITS OWN WORKSPACE. It was a member of the old BareMetal plugin workspace and
-# inherited `edition` from it; this repository now sits in POD:databus, below
+# inherited `edition` from it; this repository now sits in POD.databus, below
 # no workspace, so the edition is spelled out and the empty table stops cargo
 # walking up looking for a root (as in APK:clock:Heartbeat).
 [workspace]
 
 [dependencies]
 # The same lexical spelling Core, komand and the plugin workspace use.
-apkaudio-contracts = { path = "../../POD:THICK/BareMetal/SRC/contracts/rust" }
+apkaudio-contracts = { path = "../../POD.THICK/NODE.BareMetal/SRC/contracts/rust" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.36", features = ["full"] }
