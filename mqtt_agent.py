@@ -121,6 +121,16 @@ MANAGERS = {
     }
 }
 
+# The namespace whose `{token}/config` belongs to the process running the token.
+PROTOCOLS_ROOT = "APK.audio/System/Protocols/"
+
+
+def owns_config_topic(topic):
+    """May this agent write `<topic>/config`? Not under System/Protocols/ — see
+    publish_all_managers."""
+    return not (topic + "/").startswith(PROTOCOLS_ROOT)
+
+
 class ComprehensiveMqttExchangeAgent:
     def __init__(self, broker=None, port=None, device_id="console_master",
                  demo_telemetry=False):
@@ -187,9 +197,22 @@ class ComprehensiveMqttExchangeAgent:
         self.client.publish(f"{TOPIC_BASE}/Heartbeat", json.dumps(hb_payload), retain=True)
 
         # 2. Iterate and publish each manager's config and initial status
+        skipped = []
         for manager_key, info in MANAGERS.items():
             topic = info["topic"]
-            
+            # 🔒 NOT INTO A PROTOCOL'S OWN NAMESPACE. `System/Protocols/{token}/config`
+            # is written by whoever RUNS that token — apk-plugin-runner for dante,
+            # nmos, ptp, sap, midi, avb, visa, aes70 and osc, the orchestrator for
+            # mqtt — and this document, retained, replaced theirs on every node
+            # boot (measured 2026-10-25: 10 tokens overwritten, 9 still wrong a
+            # minute later, since a runner republishes only on reconnect). The
+            # Discovery Engine read the overwrite as the token losing its hunter.
+            # Nothing reads the `{"manager": …}` shape (mqtt_db_manager files any
+            # /config generically), so for those it is simply not published.
+            if not owns_config_topic(topic):
+                skipped.append(manager_key)
+                continue
+
             # Publish Configuration
             config_payload = {
                 "manager": manager_key,
@@ -223,8 +246,9 @@ class ComprehensiveMqttExchangeAgent:
         # so on the wire. That is `state: "declared"`, it changes what a status
         # MEANS for every consumer, and it belongs with the topic-grammar work
         # rather than here. See PLAN-06.03.
-        print(f"   {len(MANAGERS)} configs published, 0 statuses - this agent runs "
-              f"none of them, so it speaks for none of them.")
+        print(f"   {len(MANAGERS) - len(skipped)} configs published, 0 statuses - this agent runs "
+              f"none of them, so it speaks for none of them. Not published (a protocol "
+              f"owns that topic): {', '.join(skipped) or 'none'}.")
 
     def on_message(self, client, userdata, message):
         try:
