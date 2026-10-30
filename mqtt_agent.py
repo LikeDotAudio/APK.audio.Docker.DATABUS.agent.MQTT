@@ -172,10 +172,13 @@ class ComprehensiveMqttExchangeAgent:
         if rc == 0:
             print(f"⚡ [MQTT Exchange Agent] Successfully connected to {self.connected_broker}:{self.connected_port}")
             
-            # Subscribe to all hardware and manager control topics
-            sub_topic = f"{TOPIC_BASE}/+/+/control"
-            self.client.subscribe(sub_topic)
-            print(f"📡 [Subscribed] {sub_topic}")
+            # 🔒 NO `/control` SUBSCRIPTION. This agent used to subscribe to
+            # `{base}/+/+/control` and print "Manager Control Executed" for each
+            # message while executing nothing — it runs none of the managers.
+            # A `<probe>/control` topic belongs to the process that runs the
+            # probe (PLUGIN.DESKTOP_MONITOR, PLUGIN.SPACENAVIGATOR subscribe to
+            # their own), and mqtt_db_manager.py already records every message.
+            # (LOOSE-agent-mqtt-mqtt-agent)
 
             # Publish every discovered manager over MQTT
             self.publish_all_managers()
@@ -185,16 +188,9 @@ class ComprehensiveMqttExchangeAgent:
     def publish_all_managers(self):
         print(f"📢 [MQTT Exchange Agent] Publishing ALL discovered managers and subsystems...")
         
-        # 1. Master System Heartbeat
-        hb_payload = {
-            "agent": "APK:BareMetal_MQTT_Exchange",
-            "device_id": self.device_id,
-            "status": "ONLINE",
-            "broker": f"{self.connected_broker}:{self.connected_port}",
-            "timestamp": time.time(),
-            "active_managers": len(MANAGERS)
-        }
-        self.client.publish(f"{TOPIC_BASE}/Heartbeat", json.dumps(hb_payload), retain=True)
+        # 1. Master System Heartbeat — retained ONLINE, cancelled by the Last
+        # Will set in run() the moment this process dies without a DISCONNECT.
+        self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("ONLINE")), retain=True)
 
         # 2. Iterate and publish each manager's config and initial status
         skipped = []
@@ -250,17 +246,20 @@ class ComprehensiveMqttExchangeAgent:
               f"none of them, so it speaks for none of them. Not published (a protocol "
               f"owns that topic): {', '.join(skipped) or 'none'}.")
 
-    def on_message(self, client, userdata, message):
-        try:
-            payload_str = message.payload.decode('utf-8')
-            print(f"📥 [MQTT Control Received] Topic: {message.topic} | Payload: {payload_str}")
-            data = json.loads(payload_str)
-            self.dispatch_manager_control(message.topic, data)
-        except Exception as e:
-            print(f"⚠️ [MQTT Control Error] Failed to process message: {e}")
+    def heartbeat_topic(self):
+        return f"{TOPIC_BASE}/Heartbeat"
 
-    def dispatch_manager_control(self, topic, data):
-        print(f"⚙️ [Manager Control Executed] Topic: {topic} | Action: {data.get('action')} | Target: {data.get('target')}")
+    def heartbeat(self, status):
+        """The heartbeat document; the same shape ONLINE (published on connect)
+        and OFFLINE (the Last Will, and the clean-stop message)."""
+        return {
+            "agent": "APK:BareMetal_MQTT_Exchange",
+            "device_id": self.device_id,
+            "status": status,
+            "broker": f"{self.connected_broker}:{self.connected_port}",
+            "timestamp": time.time(),
+            "active_managers": len(MANAGERS),
+        }
 
     def publish_telemetry_loop(self):
         """⚠️ SYNTHETIC. Every number below is arithmetic on a step counter.
@@ -314,7 +313,12 @@ class ComprehensiveMqttExchangeAgent:
         print(f"🚀 Starting Bare Metal MQTT Exchange Agent on {description} ({host}:{port})...")
         self.client = mqtt.Client(client_id=f"BareMetal_Exchange_{self.device_id}")
         self.client.on_connect = self.on_connect
-        self.client.on_message = self.on_message
+        # 🔒 THE LAST WILL. The retained ONLINE heartbeat used to be published
+        # once with no will, so after a crash or a kill the broker kept saying
+        # ONLINE for a process that was gone — unreachable is dead, and the bus
+        # must say so without the dead process's help. (LOOSE-agent-mqtt-mqtt-agent)
+        self.client.will_set(self.heartbeat_topic(), json.dumps(self.heartbeat("OFFLINE")),
+                             qos=1, retain=True)
 
         try:
             self.client.connect(host, port, 60)
@@ -322,7 +326,9 @@ class ComprehensiveMqttExchangeAgent:
             self.publish_telemetry_loop()
         except KeyboardInterrupt:
             print("\n🛑 Stopping MQTT Exchange Agent...")
-            self.client.publish(f"{TOPIC_BASE}/Heartbeat", json.dumps({"status": "OFFLINE"}), retain=True)
+            # A clean DISCONNECT does not fire the will, so say OFFLINE ourselves.
+            self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("OFFLINE")),
+                                qos=1, retain=True).wait_for_publish(2)
             self.client.loop_stop()
             self.client.disconnect()
             print("✅ Agent stopped cleanly.")

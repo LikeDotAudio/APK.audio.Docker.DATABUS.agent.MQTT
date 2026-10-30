@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
-"""The MQTT store's schema round trips, and the forwarding shim resolves.
+"""The MQTT store's schema round trips.
 
 WHAT THIS OWNS
 
@@ -18,12 +18,13 @@ store, deliberately untracked, and a check that writes to it is a check that
 corrupts the thing it is checking. Every assertion here runs against a
 temporary database that is deleted on the way out.
 
-WHY THE SHIM IS ASSERTED HERE
+WHY EVERY READ FLUSHES FIRST
 
-`rust.py` forwards to a manager whose filename has changed once. It spent that
-change printing a deprecation notice and then dying on Errno 2, because the
-target was a hard-coded string nothing checked (PLAN-138.01). Resolving it is
-one line and it is the only guard that keeps the shim honest.
+The store batches: rows go into one open writer connection and are committed
+every APK_MQTT_DB_COMMIT_S (PLAN-3319.01). A second connection sees only what
+is committed, so a read here that did not `flush()` first read back empty and
+reported a promotion that had in fact happened (LOOSE-test-check-store-roundtrip).
+`query_recent_logs()` flushes on its own; the raw reads below call it explicitly.
 """
 from __future__ import annotations
 
@@ -112,6 +113,7 @@ with tempfile.TemporaryDirectory() as scratch:
 
     # A /config payload is promoted into manager_configs.
     store.log_message("System/BareMetal/AVB/config", '{"manager":"AVB","info":{"port":1}}')
+    store.flush()
     with sqlite3.connect(scratch_database) as connection:
         configs = connection.execute(
             "SELECT manager_id, topic FROM manager_configs").fetchall()
@@ -121,6 +123,7 @@ with tempfile.TemporaryDirectory() as scratch:
     # A /telemetry payload yields one row per NUMERIC field, and no others.
     store.log_message("System/BareMetal/PTP/telemetry",
                       '{"device_id":"bench-1","offset_ns":42,"drift":1.5,"label":"not a number"}')
+    store.flush()
     with sqlite3.connect(scratch_database) as connection:
         sensors = sorted(row[0] for row in connection.execute(
             "SELECT sensor_name FROM telemetry_history WHERE device_id='bench-1'"))
@@ -133,15 +136,8 @@ with tempfile.TemporaryDirectory() as scratch:
     check("a non-JSON payload is logged and does not raise",
           len(store.query_recent_logs(limit=99)) == before + 1)
 
-# --- the shim can actually forward -------------------------------------------
-shim = load("rust")
-target = shim.canonical()
-check("rust.py resolves the Rust manager",
-      target is not None and os.path.exists(target),
-      "tried: " + ", ".join(shim.CANDIDATES))
-
 print()
 if failures:
     print(f"FAILED: {len(failures)} check(s) -- " + "; ".join(failures))
     sys.exit(1)
-print("PASS: the store round trips and the shim resolves.")
+print("PASS: the store round trips.")

@@ -18,10 +18,10 @@ this whole repository to `/app/BareMetal/Storage:MQTT` and its `agents.json` sta
 
 | Path | What it does |
 |---|---|
-| `mqtt_agent.py` | Connects to `[mqtt] host:tcp_port` from `config.ini`, then `127.0.0.1:1883` — **no public fallback**. On connect it publishes a retained heartbeat to `{base}/Heartbeat` and a retained `<topic>/config` for each of its 14 `MANAGERS` **outside** `APK.audio/System/Protocols/` (4 today: ESP32_Beskar2d2, HAL_Fader, MonitorProbes/LinuxDesktop, HID/SpaceNavigator). Subscribes to `{base}/+/+/control` and only logs what arrives. `--dry-run` checks the registry without a broker; `--demo` turns on **synthetic** telemetry (off by default) |
+| `mqtt_agent.py` | Connects to `[mqtt] host:tcp_port` from `config.ini`, then `127.0.0.1:1883` — **no public fallback**. Sets a retained Last Will (`status: OFFLINE`) on `{base}/Heartbeat`, then on connect publishes a retained `status: ONLINE` heartbeat there and a retained `<topic>/config` for each of its 14 `MANAGERS` **outside** `APK.audio/System/Protocols/` (4 today: ESP32_Beskar2d2, HAL_Fader, MonitorProbes/LinuxDesktop, HID/SpaceNavigator). It subscribes to nothing: a `<probe>/control` topic belongs to the process that runs the probe. `--dry-run` checks the registry without a broker; `--demo` turns on **synthetic** telemetry (off by default) |
 | `mqtt_db_manager.py` | `--init` builds the schema; `--listen` subscribes to `#` and logs every message to `mqtt_logs`, promotes `/config` payloads into `manager_configs` and numeric telemetry into `telemetry_history`; `--query` prints recent rows. File: `$APK_MQTT_DB`, else `mqtt_exchange.db` beside the script. Commits batched (`APK_MQTT_DB_COMMIT_S`, default 1 s, or 500 rows) |
 | `clear-retained-status.py` | `--list` / dry run / `--clear`: removes the stale retained `<manager>/status` topics an older version of the agent left on the broker |
-| `config.ini` | Only `[mqtt] host`, `[mqtt] tcp_port` and `[topics] base` are read. `ws_port`, `client_id`, `qos`, `[database]` and `[hardware_managers]` are inert |
+| `config.ini` | Only `[mqtt] host`, `[mqtt] tcp_port` and `[topics] base` are read. `ws_port`, `client_id`, `qos`, `control_sub`, `[database]` and `[hardware_managers]` are inert |
 | `Cargo.toml`, `src/main.rs` | `apkaudio-plugin-storage-mqtt`: its own workspace, depends on `apkaudio-contracts`, and today only prints its name |
 | `test/check-manager-config-topics.py` | Asserts the agent never writes `System/Protocols/{token}/config` |
 | `test/check-store-roundtrip.py` | Schema round trip in a temp DB, no broker |
@@ -45,9 +45,10 @@ cargo run                                   # the stub crate
 Measured 2026-10-30:
 
 - `python3 test/check-manager-config-topics.py` — passes.
-- `python3 test/check-store-roundtrip.py` — 11 checks pass; **2 fail** (`/config` promoted to
-  `manager_configs`, numeric telemetry rows — both read back empty) and it then **crashes** loading `rust.py`,
-  a shim this repository no longer has.
+- `python3 test/check-store-roundtrip.py` — 13 checks pass (each raw read calls `flush()` first: the
+  store batches commits, so an unflushed second connection reads back empty).
+- Last Will, against the live broker in a scratch namespace: retained heartbeat reads `ONLINE` while the
+  agent runs and `OFFLINE` one second after `kill -9`.
 - `python3 mqtt_agent.py --dry-run` — "Registered 14 manager topics".
 - `cargo run` — builds and prints `APK.audio BareMetal Plugin: Storage MQTT`.
 
