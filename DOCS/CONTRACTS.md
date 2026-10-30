@@ -1,38 +1,38 @@
-# Contract Bindings Specification — `STORAGE:agent:MQTT`
+# Contract Bindings — `DATABUS.agent.MQTT`
 
-Part of the **APK.audio** system-wide contracts enforcer framework (`APK:PODS/contracts`).
-
----
-
-## 📜 Contract Binding Philosophy
-
-All messages, heartbeats, state announcements, and control commands in `STORAGE:agent:MQTT` MUST conform strictly to the global contract rules defined in `APK:PODS/contracts`.
-
-### 1. Mailbox Topic Structure
-- **`incoming/{leaf}`** (*Module -> Bus*): Reports item state, telemetry, discoveries, and test results.
-- **`outgoing/{leaf}`** (*Bus -> Module*): Subscribes to commands, setpoints, and test executions.
-
-```text
-APK.audio/System/Protocols/STORAGE:agent:MQTT/incoming/{state,detail,interface,telemetry,discovered,selftest_result}
-APK.audio/System/Protocols/STORAGE:agent:MQTT/outgoing/{command,enable,selftest_run}
-```
-
-### 2. Retain Policy Rules
-- **Conclusions & Positions (`retain = True`)**: `state`, `detail`, `interface`, `selftest`, `selftest_result`, `enable`.
-- **Samples & Gestures (`retain = False`)**: `telemetry`, `discovered`, `command`, `selftest_run`.
+Part of the **APK.audio** contracts framework (`contracts/` at the APK.audio repository root:
+`@apkaudio/contracts` for TypeScript, `apkaudio-contracts` for Rust, `apkaudio_contracts` for Python).
+The Rust stub links `apkaudio-contracts`; the Python agents do not import `apkaudio_contracts` and spell
+their topics themselves.
 
 ---
 
-## 🔌 Language Binding Integrations
+## No `System/Protocols/DATABUS.agent.MQTT/…` mailbox
 
-- **Rust**: Link `apkaudio-contracts` crate (`APK:PODS/contracts/rust`)
-- **TypeScript / Node**: Import `@apkaudio/contracts` package (`APK:PODS/contracts`)
-- **Python**: Import `apkaudio_contracts` module (`APK:PODS/contracts/python`)
+Neither agent uses the `incoming/` / `outgoing/` mailbox shape. What they actually publish and subscribe to,
+with `{base}` = `[topics] base` in `config.ini` (`APK.audio/System`):
 
----
+### `mqtt_agent.py` (agent `mqtt-exchange`)
 
-## 🛡️ Enforced Verification
-Run the system contracts validator:
-```bash
-./.apk.scripts/check.sh comprotocols
-```
+| Direction | Topic | Retain | Payload |
+|---|---|---|---|
+| publishes | `{base}/Heartbeat` | yes | `{"agent","device_id","status":"ONLINE","broker","timestamp","active_managers"}` once on connect; `{"status":"OFFLINE"}` on a clean exit. No Last Will |
+| publishes | `APK.audio/System/BareMetal/{ESP32_Beskar2d2,HAL_Fader,MonitorProbes/LinuxDesktop,HID/SpaceNavigator}/config` | yes | `{"manager","info","source","broker","timestamp"}` |
+| never writes | `APK.audio/System/Protocols/{token}/config` | — | owned by the process running the token (`owns_config_topic`) |
+| subscribes | `{base}/+/+/control` | — | JSON; logged only, nothing is executed |
+| publishes, `--demo` only | `…/ESP32_Beskar2d2/telemetry`, `…/HAL_Fader/telemetry` | no | synthetic numbers |
+
+### `mqtt_db_manager.py --listen` (agent `mqtt-store`)
+
+| Direction | Topic | What |
+|---|---|---|
+| subscribes | `#` | every message → `mqtt_logs`; `…/config` → `manager_configs`; numeric fields of `…/telemetry` → `telemetry_history` |
+
+### `clear-retained-status.py --clear`
+
+Publishes a zero-length retained payload to `<manager topic>/status` for each entry of `MANAGERS`, and nothing
+else.
+
+## Validation
+
+The contracts validator runs from the repository root: `npm --prefix contracts run validate`.
