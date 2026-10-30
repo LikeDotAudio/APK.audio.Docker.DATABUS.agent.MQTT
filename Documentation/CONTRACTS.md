@@ -16,10 +16,10 @@ with `{base}` = `[topics] base` in `config.ini` (`APK.audio/System`):
 
 | Direction | Topic | Retain | Payload |
 |---|---|---|---|
-| publishes | `{base}/Heartbeat` | yes | `{"agent","device_id","status":"ONLINE","broker","timestamp","active_managers"}` once on connect; `{"status":"OFFLINE"}` on a clean exit. No Last Will |
+| publishes | `{base}/Heartbeat` | yes | `{"agent","device_id","status":"ONLINE","broker","timestamp","active_managers"}` on connect; the same document with `"status":"OFFLINE"` is the retained Last Will (fires on crash/kill) and is published on a clean exit |
 | publishes | `APK.audio/System/BareMetal/{ESP32_Beskar2d2,HAL_Fader,MonitorProbes/LinuxDesktop,HID/SpaceNavigator}/config` | yes | `{"manager","info","source","broker","timestamp"}` |
 | never writes | `APK.audio/System/Protocols/{token}/config` | — | owned by the process running the token (`owns_config_topic`) |
-| subscribes | `{base}/+/+/control` | — | JSON; logged only, nothing is executed |
+| never subscribes | `{base}/+/+/control` | — | a probe's `control` belongs to the process running the probe |
 | publishes, `--demo` only | `…/ESP32_Beskar2d2/telemetry`, `…/HAL_Fader/telemetry` | no | synthetic numbers |
 
 ### `mqtt_db_manager.py --listen` (agent `mqtt-store`)

@@ -14,6 +14,8 @@ this whole repository to `/app/BareMetal/Storage:MQTT` and its `agents.json` sta
 | **Runs as** | agents `mqtt-exchange` and `mqtt-store` in `PODS/POD.THICK/NODE.BareMetal/SRC/agents.json` |
 | **Pod** | `PODS/POD.databus/` |
 
+**Wiki:** [Documentation/README.md](Documentation/README.md) — principles, architecture, delivery.
+
 ## Files
 
 | Path | What it does |
