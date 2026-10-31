@@ -163,6 +163,30 @@ with tempfile.TemporaryDirectory() as scratch:
     keep.log_message("System/x", "1")
     check("retention 0 keeps everything", keep.prune() == 0)
 
+# --- ignore_topics leaves topics out of the record, by config (ROAD-3457) ------
+match = database_module.topic_matches
+check("+ matches one level", match("a/+/c", "a/b/c") and not match("a/+/c", "a/b/x/c"))
+check("# matches deeper levels", match("a/#", "a/b/c") and not match("a/#", "b/a"))
+check("an exact filter is exact", match("a/b", "a/b") and not match("a/b", "a/b/c") and not match("a/b/c", "a/b"))
+check("$SYS is not matched by a leading wildcard", not match("#", "$SYS/x") and not match("+/x", "$SYS/x"))
+configured = database_module.IGNORE_TOPICS
+root = "APK.audio/System/Protocols/trunk_sim/+/Frame/+/"
+check("config.ini seeds the trunk_sim line/ack/voice1/voice5 filters",
+      all(root + leaf in configured for leaf in ("line", "ack", "voice1", "voice5")), repr(configured))
+with tempfile.TemporaryDirectory() as scratch:
+    store = database_module.MqttDatabaseManager(database_path=os.path.join(scratch, "ignore.db"))
+    sim = "APK.audio/System/Protocols/trunk_sim/dante/Frame/dante-01/"
+    for leaf in ("line", "ack", "voice1", "voice5"):
+        check(f"a filtered topic …/{leaf} is not written", store.log_message(sim + leaf, "HQ,dante-01,U00,a,CLOSE,b,U01,dante-01,HQ") is False)
+    check("a normal topic is written", store.log_message(sim + "state", '{"applied":1}') is True)
+    check("a reject is still written", store.log_message(sim + "reject", "no such port|x") is True)
+    rows = sorted(row[0] for row in store.query_recent_logs(limit=99))
+    check("only the unfiltered rows are in mqtt_logs",
+          rows == sorted([sim + "reject", sim + "state"]), repr(rows))
+    check("the ignored count says how many were left out", store.ignored == 4, repr(store.ignored))
+    everything = database_module.MqttDatabaseManager(database_path=os.path.join(scratch, "all.db"), ignore_topics=())
+    check("an empty ignore list records everything", everything.log_message(sim + "line", "x") is True)
+
 # --- broker credentials are read the house way (2026-10-30 audit #2) ---------
 exchange_bus = sys.modules.get("exchange_bus") or load("exchange_bus")
 check("both APK_MQTT_* set is a credential",

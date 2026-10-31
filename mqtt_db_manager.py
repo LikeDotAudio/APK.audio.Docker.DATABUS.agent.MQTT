@@ -64,9 +64,37 @@ LOG_RETENTION_DAYS = max(0.0, _config.getfloat("database", "log_retention_days",
 PRUNE_EVERY_S = 3600.0
 
 
+def parse_filters(text):
+    """config.ini `ignore_topics`: one MQTT topic filter per line (or comma)."""
+    return tuple(f.strip() for f in (text or "").replace(",", "\n").splitlines() if f.strip())
+
+
+def topic_matches(topic_filter, topic):
+    """MQTT filter matching: `+` is one level, a trailing `#` is the rest.
+    A `$`-topic is matched only by a filter that names it (MQTT 4.7.2)."""
+    f, t = topic_filter.split("/"), topic.split("/")
+    if topic.startswith("$") and f[0] in ("+", "#"):
+        return False
+    for i, level in enumerate(f):
+        if level == "#":
+            return i == len(f) - 1
+        if i >= len(t) or (level != "+" and level != t[i]):
+            return False
+    return len(f) == len(t)
+
+
+# THE STANDING RECORD LEAVES SOME TOPICS OUT, BY CONFIG (ROAD-3457). This logger
+# subscribes to `#`; a per-line simulator at 60× put ~9,700 msg/s into SQLite.
+# Which topics are left out is config.ini [database] ignore_topics, not code.
+IGNORE_TOPICS = parse_filters(_config.get("database", "ignore_topics", fallback=""))
+
+
 class MqttDatabaseManager:
-    def __init__(self, database_path=DATABASE_FILE, retention_days=None, commit_rows=None):
+    def __init__(self, database_path=DATABASE_FILE, retention_days=None, commit_rows=None,
+                 ignore_topics=None):
         self.database_path = database_path
+        self.ignore_topics = IGNORE_TOPICS if ignore_topics is None else tuple(ignore_topics)
+        self.ignored = 0
         self.retention_days = LOG_RETENTION_DAYS if retention_days is None else retention_days
         self.commit_rows = COMMIT_ROWS if commit_rows is None else max(1, commit_rows)
         os.makedirs(os.path.dirname(database_path), exist_ok=True)
@@ -178,7 +206,15 @@ class MqttDatabaseManager:
             connection.commit()
             print("✅ Database schema initialized successfully.")
 
+    def ignores(self, topic):
+        """Is `topic` left out of the standing record (config.ini ignore_topics)?"""
+        return any(topic_matches(f, topic) for f in self.ignore_topics)
+
     def log_message(self, topic, payload_str, qos=0, retain=0):
+        """Record one message. False when an ignore_topics filter leaves it out."""
+        if self.ignores(topic):
+            self.ignored += 1
+            return False
         with self._lock:
             connection = self._connection()
             cursor = connection.cursor()
@@ -211,6 +247,7 @@ class MqttDatabaseManager:
             if self._pending >= self.commit_rows:
                 connection.commit()
                 self._pending = 0
+        return True
 
     def query_recent_logs(self, limit=20):
         self.flush()
@@ -233,6 +270,8 @@ class MqttDatabaseSubscriber:
             print(f"⚡ [DB Logger Agent] Connected to broker {self.broker}:{self.port}")
             self.client.subscribe("#")  # Subscribe to all topics for persistence logging
             print("📡 [DB Logger Agent] Subscribed to '#' (All MQTT Exchange Topics)")
+            for f in self.db.ignore_topics:
+                print(f"🙈 [DB Logger Agent] not recorded: {f}")
         else:
             print(f"❌ [DB Logger Agent] Connection failed: {rc}")
 
