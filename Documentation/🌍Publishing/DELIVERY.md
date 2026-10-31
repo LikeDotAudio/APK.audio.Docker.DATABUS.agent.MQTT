@@ -92,3 +92,9 @@ against the live broker.
   `System/Heartbeat` (only when it carries the old agent id). DockTor's `K8/topics.sh` attributes the new agent id
   to Node-BareMetal (same batch).
 
+### Go-live (2026-10-30)
+
+- Node-BareMetal was rebuilt with this agent (AgentHeartbeat at `System/Agents/BareMetal_MQTT_Exchange`), and
+  `clear-retained-status.py --clear` was run by the coordinator as part of the operator-ACL go-live, so the
+  "Needs owner: run --clear after the node rebuild" notes above are done.
+
