@@ -173,17 +173,24 @@ configured = database_module.IGNORE_TOPICS
 root = "APK.audio/System/Protocols/trunk_sim/+/Frame/+/"
 check("config.ini seeds the trunk_sim line/ack/voice1/voice5 filters",
       all(root + leaf in configured for leaf in ("line", "ack", "voice1", "voice5")), repr(configured))
+proto_root = "APK.audio/System/Protocols/trunk_sim/+/Frames/"
+check("config.ini seeds the per-protocol line/ack filters (contracts 0.7.0)",
+      all(proto_root + leaf in configured for leaf in ("line", "ack")), repr(configured))
 with tempfile.TemporaryDirectory() as scratch:
     store = database_module.MqttDatabaseManager(database_path=os.path.join(scratch, "ignore.db"))
     sim = "APK.audio/System/Protocols/trunk_sim/dante/Frame/dante-01/"
     for leaf in ("line", "ack", "voice1", "voice5"):
         check(f"a filtered topic …/{leaf} is not written", store.log_message(sim + leaf, "HQ,dante-01,U00,a,CLOSE,b,U01,dante-01,HQ") is False)
+    proto = "APK.audio/System/Protocols/trunk_sim/dante/Frames/"
+    for leaf in ("line", "ack"):
+        check(f"a filtered protocol topic …/Frames/{leaf} is not written", store.log_message(proto + leaf, '{"acks":{"dante-01":["x"]}}') is False)
+    check("the protocol state document is written", store.log_message(proto + "state", '{"protocol":"dante","frames":{}}') is True)
     check("a normal topic is written", store.log_message(sim + "state", '{"applied":1}') is True)
     check("a reject is still written", store.log_message(sim + "reject", "no such port|x") is True)
     rows = sorted(row[0] for row in store.query_recent_logs(limit=99))
     check("only the unfiltered rows are in mqtt_logs",
-          rows == sorted([sim + "reject", sim + "state"]), repr(rows))
-    check("the ignored count says how many were left out", store.ignored == 4, repr(store.ignored))
+          rows == sorted([sim + "reject", sim + "state", proto + "state"]), repr(rows))
+    check("the ignored count says how many were left out", store.ignored == 6, repr(store.ignored))
     everything = database_module.MqttDatabaseManager(database_path=os.path.join(scratch, "all.db"), ignore_topics=())
     check("an empty ignore list records everything", everything.log_message(sim + "line", "x") is True)
 
