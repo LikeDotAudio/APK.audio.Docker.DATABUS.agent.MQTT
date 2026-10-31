@@ -33,6 +33,4 @@ Score key: 3 meets the standard · 2 minor gaps · 1 significant gaps · 0 absen
 2. **Good — guarded against the multi-writer bug.** `owns_config_topic` keeps it off runner-owned `System/Protocols/{token}/config`, and [test/check-manager-config-topics.py](../../test/check-manager-config-topics.py) pins that.
 3. **Good — store round-trip test.** [test/check-store-roundtrip.py](../../test/check-store-roundtrip.py) exercises the batched writer and retention on a temporary DB, never the runtime file.
 
-4. **Stale retained documents from the old agent.** Five remain on the live broker (`clear-retained-status.py --list`). Needs owner: run `clear-retained-status.py --clear` once.
-
-Findings 4–8 of this audit were delivered — see [🌍Publishing/DELIVERY.md](../%F0%9F%8C%8DPublishing/DELIVERY.md).
+Findings 4–9 of this audit were delivered — see [🌍Publishing/DELIVERY.md](../%F0%9F%8C%8DPublishing/DELIVERY.md).

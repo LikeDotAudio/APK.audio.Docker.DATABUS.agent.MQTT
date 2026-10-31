@@ -95,7 +95,5 @@ against the live broker.
 ### Go-live (2026-10-30)
 
 - Node-BareMetal was rebuilt with this agent (AgentHeartbeat at `System/Agents/BareMetal_MQTT_Exchange`).
-- **Still to run: `clear-retained-status.py --clear`.** A read-only `--list` after the go-live still shows 5 of
-  the old agent's retained documents (four `System/BareMetal/*/config` and the old `System/Heartbeat`). Needs
-  owner (or the coordinator, which holds the go-live approval): run `--clear` once.
+- **Stale retained documents cleared** — `clear-retained-status.py --clear` run on the live broker (as the operator identity) after the go-live: 5 cleared (four old `System/BareMetal/*/config` and the old `System/Heartbeat`); a re-run of `--list` shows nothing retained.
 
