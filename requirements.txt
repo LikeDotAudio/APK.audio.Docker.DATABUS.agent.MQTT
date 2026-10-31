@@ -1,0 +1,2 @@
+# The one third-party dependency of the three scripts (install contract: README "Install").
+paho-mqtt>=1.6

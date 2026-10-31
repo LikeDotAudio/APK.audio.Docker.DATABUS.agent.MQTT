@@ -19,7 +19,8 @@ import sqlite3
 import time
 import argparse
 import threading
-import paho.mqtt.client as mqtt
+
+import exchange_bus
 
 # This file already LIVES in the exchange directory. Joining that name on again
 # resolved to "MQTT Data base/MQTT Data base/mqtt_exchange.db" — a second,
@@ -53,12 +54,21 @@ DATABASE_FILE = os.environ.get("APK_MQTT_DB") or os.path.join(
 # when COMMIT_ROWS pile up. What a crash can lose is the last second of a log
 # nobody replays; WAL keeps the file consistent either way.
 COMMIT_EVERY_S = float(os.environ.get("APK_MQTT_DB_COMMIT_S", "1.0"))
-COMMIT_ROWS = 500
+
+# READ FROM config.ini [database], NOT HARD-CODED (2026-10-30 audit, #3): the
+# file said batch_write_size = 100 and log_retention_days = 30 while the code
+# committed at 500 rows and pruned nothing, so a `#` logger grew without bound.
+_config = exchange_bus.load_config()
+COMMIT_ROWS = max(1, _config.getint("database", "batch_write_size", fallback=100))
+LOG_RETENTION_DAYS = max(0.0, _config.getfloat("database", "log_retention_days", fallback=30))
+PRUNE_EVERY_S = 3600.0
 
 
 class MqttDatabaseManager:
-    def __init__(self, database_path=DATABASE_FILE):
+    def __init__(self, database_path=DATABASE_FILE, retention_days=None, commit_rows=None):
         self.database_path = database_path
+        self.retention_days = LOG_RETENTION_DAYS if retention_days is None else retention_days
+        self.commit_rows = COMMIT_ROWS if commit_rows is None else max(1, commit_rows)
         os.makedirs(os.path.dirname(database_path), exist_ok=True)
         self.init_database()
         self._lock = threading.Lock()
@@ -87,15 +97,38 @@ class MqttDatabaseManager:
             return
 
         def run():
+            pruned_at = time.monotonic()
             while True:
                 time.sleep(COMMIT_EVERY_S)
                 try:
                     self.flush()
+                    if time.monotonic() - pruned_at >= PRUNE_EVERY_S:
+                        pruned_at = time.monotonic()
+                        self.prune()
                 except sqlite3.Error as e:
                     print(f"⚠️ [DB Logging Error] commit: {e}")
 
         self._flusher = threading.Thread(target=run, name="db-flusher", daemon=True)
         self._flusher.start()
+
+    def prune(self, now=None):
+        """Delete log and telemetry rows older than retention_days. Returns the
+        number of rows deleted; 0 days keeps everything. manager_configs is the
+        LATEST document per manager, not history, so it is never pruned."""
+        if not self.retention_days:
+            return 0
+        cutoff = (now or time.time()) - self.retention_days * 86400.0
+        with self._lock:
+            connection = self._connection()
+            deleted = connection.execute(
+                "DELETE FROM mqtt_logs WHERE received_at < ?", (cutoff,)).rowcount
+            deleted += connection.execute(
+                "DELETE FROM telemetry_history WHERE timestamp < ?", (cutoff,)).rowcount
+            connection.commit()
+            self._pending = 0
+        if deleted:
+            print(f"🧹 [DB] pruned {deleted} row(s) older than {self.retention_days:g} day(s)")
+        return deleted
 
     def get_connection(self):
         return sqlite3.connect(self.database_path)
@@ -175,7 +208,7 @@ class MqttDatabaseManager:
             except Exception:
                 pass
             self._pending += 1
-            if self._pending >= COMMIT_ROWS:
+            if self._pending >= self.commit_rows:
                 connection.commit()
                 self._pending = 0
 
@@ -191,7 +224,7 @@ class MqttDatabaseSubscriber:
         self.db = database
         self.broker = broker
         self.port = port
-        self.client = mqtt.Client(client_id="BareMetal_DB_Logger")
+        self.client = exchange_bus.new_client("BareMetal_DB_Logger")
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
 
@@ -211,6 +244,8 @@ class MqttDatabaseSubscriber:
             print(f"⚠️ [DB Logging Error] {e}")
 
     def run(self):
+        print(f"🔐 [DB Logger Agent] connecting {exchange_bus.describe_auth()}")
+        self.db.prune()
         self.db.start_flusher()
         try:
             self.client.connect(self.broker, self.port, 60)
@@ -225,8 +260,8 @@ def main():
     parser.add_argument('--init', action='store_true', help="Initialize/Verify database schema")
     parser.add_argument('--listen', action='store_true', help="Listen to MQTT broker and log to DB")
     parser.add_argument('--query', action='store_true', help="Query recent logs from DB")
-    parser.add_argument('--broker', default="127.0.0.1", help="MQTT Broker host")
-    parser.add_argument('--port', type=int, default=1883, help="MQTT Broker port")
+    parser.add_argument('--broker', default=None, help="MQTT Broker host (default: config.ini [mqtt])")
+    parser.add_argument('--port', type=int, default=None, help="MQTT Broker port")
     args = parser.parse_args()
 
     database = MqttDatabaseManager()
@@ -236,7 +271,8 @@ def main():
         for topic, payload, t in database.query_recent_logs():
             print(f"[{time.strftime('%H:%M:%S', time.localtime(t))}] {topic} ➔ {payload[:80]}")
     elif args.listen:
-        sub = MqttDatabaseSubscriber(database, broker=args.broker, port=args.port)
+        host, port, _ = exchange_bus.broker_candidates(host=args.broker, port=args.port)[0]
+        sub = MqttDatabaseSubscriber(database, broker=host, port=port)
         sub.run()
     else:
         print(f"✅ SQLite Database ready at: {database.database_path}")

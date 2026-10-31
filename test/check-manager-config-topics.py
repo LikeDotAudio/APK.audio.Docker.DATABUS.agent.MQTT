@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
 # MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
-"""The exchange agent writes no `System/Protocols/{token}/config`.
+"""The exchange agent writes no `System/Protocols/{token}/config` — and, since
+the 2026-10-30 audit, no `<manager>/config` at all: it owns no manager.
 
 Measured 2026-10-25: on every node boot it replaced the runner's retained config
 for dante, nmos, ptp, sap, midi, avb, visa, aes70, osc (and the orchestrator's
@@ -15,6 +16,7 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))   # mqtt_agent imports exchange_bus beside it
 spec = importlib.util.spec_from_file_location("mqtt_agent", HERE.parent / "mqtt_agent.py")
 agent_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent_module)
@@ -37,13 +39,15 @@ def main():
     bad = [t for t in configs if t.startswith("APK.audio/System/Protocols/")]
     assert not bad, f"wrote into protocol namespaces: {bad}"
     print("  ok    no System/Protocols/{token}/config written")
-    own = [t for t in configs if t.startswith("APK.audio/System/BareMetal/")]
-    assert own, "its own BareMetal/* manager documents are still published"
-    for t, payload, retain in agent.client.sent:
-        if t in own:
-            assert json.loads(payload)["source"] == "APK:BareMetal" and retain
-    print(f"  ok    its own {len(own)} BareMetal/* documents are still published, retained")
-    print("\nexchange agent: speaks only in its own namespace")
+    # 2026-10-30 audit #1: it owns no manager, so it writes no /config anywhere.
+    assert not configs, f"wrote manager configs it does not own: {configs}"
+    print("  ok    no <manager>/config written anywhere (it runs none of them)")
+    assert not hasattr(agent_module, "MANAGERS"), "the hard-coded MANAGERS table is back"
+    print("  ok    no hard-coded MANAGERS table")
+    topics = [t for t, _, _ in agent.client.sent]
+    assert topics == ["APK.audio/System/Heartbeat"], f"published more than its heartbeat: {topics}"
+    print("  ok    the heartbeat is the only thing it publishes on connect")
+    print("\nexchange agent: speaks only for itself")
 
 
 if __name__ == "__main__":

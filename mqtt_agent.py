@@ -6,8 +6,10 @@
 --------------------------------------------------------------------------------------
 Author: Anthony P. Kuzub (i @ Like . audio)
 
-Discovers, registers, and publishes state/telemetry for EVERY hardware manager
-and protocol subsystem in Bare Metal over MQTT.
+The node's MQTT presence: one retained heartbeat (with a Last Will) that
+carries the roster of plugins this agent has SEEN describe themselves at
+System/Protocols/<token>/incoming/api. It publishes nothing on any manager's
+behalf — no table of managers, no /config, no /status (2026-10-30 audit).
 
 Broker Discovery:
 - Configured Broker (config.ini `[mqtt] host`), then 127.0.0.1:1883.
@@ -17,118 +19,68 @@ Broker Discovery:
   broker turns a local outage into a disclosure. See PLAN-06.01.
 """
 
-import os
-import sys
 import json
 import time
 import socket
 import argparse
-import paho.mqtt.client as mqtt
+import threading
 
-import configparser
-
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.ini")
-
-def load_config():
-    config = configparser.ConfigParser()
-    if os.path.exists(CONFIG_FILE):
-        config.read(CONFIG_FILE)
-    return config
-
-element_configuration = load_config()
+import exchange_bus
+from exchange_bus import HEARTBEAT_TOPIC, API_FILTER, PROTOCOLS
 
 # 🔒 Order matters, and it was backwards. find_working_broker() takes the first
-# entry that answers, so with the three public brokers at the top this agent
-# reached the internet on every start while a mosquitto was listening on
-# loopback - the configured broker was last and was never tried. The configured
-# broker goes first; the public ones are gone rather than demoted, because a
-# fallback to a public unauthenticated broker turns a local outage into a
-# disclosure at exactly the moment nobody is watching. See config.ini, and
-# PLAN-06.01.
-MQTT_BROKERS = [
-    (element_configuration.get("mqtt", "host", fallback="127.0.0.1"), element_configuration.getint("mqtt", "tcp_port", fallback=1883), "Configured Broker"),
-    ("127.0.0.1", 1883, "Local Loopback Broker"),
-]
+# entry that answers; the configured broker goes first, then the loopback, and
+# the public ones are gone rather than demoted (PLAN-06.01). The list itself
+# is exchange_bus.broker_candidates(), shared with the store and the clearer.
+MQTT_BROKERS = exchange_bus.broker_candidates()
 
-TOPIC_BASE = element_configuration.get("topics", "base", fallback="APK.audio/System")
+# NO MANAGER TABLE (2026-10-30 audit, agent.MQTT #1). This file used to carry a
+# 14-entry MANAGERS dict — topic, description, sensors, actuators for every
+# manager on the node — and config.ini `[hardware_managers]` listed them again.
+# It ran none of them, and every plugin already describes itself, retained, at
+# System/Protocols/<token>/incoming/api. So the roster is READ off the bus
+# (API_FILTER) and reported in the heartbeat; nothing is published on any
+# manager's behalf. Since the agent owns no manager, it writes no `<manager>/config`.
+# The retained /config and /status documents older versions left behind are
+# cleared by clear-retained-status.py.
 
-MANAGERS = {
-    "esp32_beskar2d2": {
-        "topic": "APK.audio/System/BareMetal/ESP32_Beskar2d2",
-        "description": "ESP32 Motor, Multiplexer, Display, and Sensor Controller",
-        "sensors": ["hall_effect", "bldc_rpm", "proximity", "voltage_current"],
-        "actuators": ["hbridge_motor", "oled_display", "tca9548a_mux"]
-    },
-    "hal_fader_manager": {
-        "topic": "APK.audio/System/BareMetal/HAL_Fader",
-        "description": "Hardware Abstraction Layer Master Fader & Switch Matrix",
-        "channels": 16,
-        "mode": "analog_read_write"
-    },
-    "aes70_manager": {
-        "topic": "APK.audio/System/Protocols/aes70",
-        "description": "AES70 (OCA) Open Control Architecture Protocol Manager",
-        "port": 50014
-    },
-    "osc_manager": {
-        "topic": "APK.audio/System/Protocols/osc",
-        "description": "Open Sound Control Manager",
-        "port": 8000
-    },
-    "midi_manager": {
-        "topic": "APK.audio/System/Protocols/midi",
-        "description": "ALSA / WebMIDI Hardware Routing Manager",
-        "ports": ["Input 0", "Output 0"]
-    },
-    "visa_manager": {
-        "topic": "APK.audio/System/Protocols/visa",
-        "description": "SCPI / VISA Lab Instrument Manager",
-        "scpi_support": True
-    },
-    "ptp_manager": {
-        "topic": "APK.audio/System/Protocols/ptp",
-        "description": "IEEE 1588 PTP & gPTP Timing Manager",
-        "status": "active"
-    },
-    "avb_manager": {
-        "topic": "APK.audio/System/Protocols/avb",
-        "description": "AVB / Milan AVDECC Discovery & Connection Manager"
-    },
-    "sap_manager": {
-        "topic": "APK.audio/System/Protocols/sap",
-        "description": "Session Announcement Protocol Multicast Manager",
-        "multicast_port": 9875
-    },
-    "dante_manager": {
-        "topic": "APK.audio/System/Protocols/dante",
-        "description": "Dante Network Audio Control Manager"
-    },
-    "nmos_manager": {
-        "topic": "APK.audio/System/Protocols/nmos",
-        "description": "AMWA NMOS IS-04 / IS-05 Media Manager"
-    },
-    "mqtt_manager": {
-        "topic": "APK.audio/System/Protocols/mqtt",
-        "description": "Native Rust Lock-Free MQTT Message Router"
-    },
-    "linux_desktop_monitor": {
-        "topic": "APK.audio/System/BareMetal/MonitorProbes/LinuxDesktop",
-        "description": "Linux Desktop Hardware & OS Telemetry Reporting Probe"
-    },
-    "spacenavigator": {
-        "topic": "APK.audio/System/BareMetal/HID/SpaceNavigator",
-        "description": "3Dconnexion SpaceNavigator — six-axis puck as a connection point"
-    }
-}
+# --demo only: where the SYNTHETIC telemetry goes (the two topics the old
+# manager table named for the ESP32 and the fader).
+DEMO_ROOT = f"{exchange_bus.SYSTEM}/BareMetal"
 
 # The namespace whose `{token}/config` belongs to the process running the token.
-PROTOCOLS_ROOT = "APK.audio/System/Protocols/"
+PROTOCOLS_ROOT = PROTOCOLS + "/"
 
 
 def owns_config_topic(topic):
-    """May this agent write `<topic>/config`? Not under System/Protocols/ — see
-    publish_all_managers."""
+    """May this agent write `<topic>/config`? Not under System/Protocols/ — and
+    since it owns no manager at all, it writes none anywhere else either."""
     return not (topic + "/").startswith(PROTOCOLS_ROOT)
+
+
+def token_of(topic):
+    """`APK.audio/System/Protocols/<token>/incoming/api` -> `<token>`, else None."""
+    if not topic.startswith(PROTOCOLS_ROOT):
+        return None
+    parts = topic[len(PROTOCOLS_ROOT):].split("/")
+    return parts[0] if len(parts) == 3 and parts[0] else None
+
+
+def summarise_api(payload):
+    """The few fields of a plugin's self-description worth carrying in a roster."""
+    try:
+        doc = json.loads(payload)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    build = doc.get("build") if isinstance(doc.get("build"), dict) else {}
+    plugin = doc.get("plugin") if isinstance(doc.get("plugin"), dict) else {}
+    return {k: v for k, v in {
+        "name": plugin.get("name") or doc.get("name"),
+        "version": plugin.get("version") or build.get("plugin_version"),
+        "contract_version": build.get("contract_version"),
+    }.items() if v is not None}
 
 
 class ComprehensiveMqttExchangeAgent:
@@ -141,6 +93,10 @@ class ComprehensiveMqttExchangeAgent:
         self.connected_broker = None
         self.connected_port = None
         self.client = None
+        # token -> summary, from retained incoming/api documents. An empty
+        # retained payload is a plugin retracting itself and leaves the roster.
+        self.roster = {}
+        self._roster_lock = threading.Lock()
 
     def find_working_broker(self):
         """Scans local and public MQTT brokers to find an active server."""
@@ -149,7 +105,7 @@ class ComprehensiveMqttExchangeAgent:
         else:
             brokers_to_test = MQTT_BROKERS
 
-        print("🔍 Searching for an active MQTT broker...")
+        print(f"🔍 Searching for an active MQTT broker ({exchange_bus.describe_auth()})...")
         for host, port, description in brokers_to_test:
             print(f"   • Testing {description} ({host}:{port})...", end=" ")
             try:
@@ -180,85 +136,67 @@ class ComprehensiveMqttExchangeAgent:
             # their own), and mqtt_db_manager.py already records every message.
             # (LOOSE-agent-mqtt-mqtt-agent)
 
-            # Publish every discovered manager over MQTT
-            self.publish_all_managers()
+            # The roster is read, not declared: every plugin's retained
+            # self-description replays on subscribe.
+            client.subscribe(API_FILTER, qos=1)
+            self.publish_heartbeat()
         else:
             print(f"❌ [MQTT Exchange Agent] Connection failed with code: {rc}")
 
+    def on_message(self, client, userdata, message):
+        """One plugin's incoming/api document arrived (or was retracted)."""
+        token = token_of(message.topic)
+        if token is None:
+            return
+        with self._roster_lock:
+            before = set(self.roster)
+            if message.payload:
+                self.roster[token] = summarise_api(message.payload)
+            else:
+                self.roster.pop(token, None)
+            changed = set(self.roster) != before
+        # The heartbeat carries the roster, so a plugin joining or leaving
+        # republishes it; a plugin refreshing its document does not.
+        if changed and self.client is not None:
+            self.publish_heartbeat()
+
+    def publish_heartbeat(self):
+        """The retained ONLINE heartbeat, cancelled by the Last Will set in
+        run() the moment this process dies without a DISCONNECT.
+
+        🔒 NO MANAGER /config AND NO /status IS PUBLISHED, AND THAT IS THE POINT.
+        This agent runs none of them; a retained `{"state": "ONLINE"}` for each
+        was a standing false claim (PLAN-06.03), and a `<manager>/config` it
+        wrote replaced the runner's own (measured 2026-10-25). It speaks only
+        for itself."""
+        self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("ONLINE")),
+                            qos=1, retain=True)
+
     def publish_all_managers(self):
-        print(f"📢 [MQTT Exchange Agent] Publishing ALL discovered managers and subsystems...")
-        
-        # 1. Master System Heartbeat — retained ONLINE, cancelled by the Last
-        # Will set in run() the moment this process dies without a DISCONNECT.
-        self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("ONLINE")), retain=True)
-
-        # 2. Iterate and publish each manager's config and initial status
-        skipped = []
-        for manager_key, info in MANAGERS.items():
-            topic = info["topic"]
-            # 🔒 NOT INTO A PROTOCOL'S OWN NAMESPACE. `System/Protocols/{token}/config`
-            # is written by whoever RUNS that token — apk-plugin-runner for dante,
-            # nmos, ptp, sap, midi, avb, visa, aes70 and osc, the orchestrator for
-            # mqtt — and this document, retained, replaced theirs on every node
-            # boot (measured 2026-10-25: 10 tokens overwritten, 9 still wrong a
-            # minute later, since a runner republishes only on reconnect). The
-            # Discovery Engine read the overwrite as the token losing its hunter.
-            # Nothing reads the `{"manager": …}` shape (mqtt_db_manager files any
-            # /config generically), so for those it is simply not published.
-            if not owns_config_topic(topic):
-                skipped.append(manager_key)
-                continue
-
-            # Publish Configuration
-            config_payload = {
-                "manager": manager_key,
-                "info": info,
-                "source": "APK:BareMetal",
-                "broker": self.connected_broker,
-                "timestamp": time.time()
-            }
-            self.client.publish(f"{topic}/config", json.dumps(config_payload), retain=True)
-            print(f"   • {manager_key} ➔ {topic}/config")
-
-        # 🔒 NO `/status` IS PUBLISHED HERE, AND THAT IS THE POINT.
-        #
-        # This agent used to publish `{"state": "ONLINE", "health": "GOOD"}`
-        # RETAINED for every entry in MANAGERS. It does not run any of them. A
-        # retained message outlives its process by design - that is what
-        # retention is for - so this was not a stale message that would clear,
-        # it was a standing false claim, and a shell joining tomorrow was
-        # correctly reading a lie about what is online.
-        #
-        # `bus-check-in.js` already argues exactly this case for displays. The
-        # bus had simply never been held to its own standard.
-        #
-        # A `config` with no `status` says *this is a thing that could exist*
-        # and asserts nothing about it being alive, which is true and needs no
-        # protocol change. A process that actually runs publishes its own
-        # retained `status` with its own Last Will - which is what the
-        # SpaceNavigator probe and the Linux desktop monitor already do.
-        #
-        # The third state - declared but never built - still has no way to say
-        # so on the wire. That is `state: "declared"`, it changes what a status
-        # MEANS for every consumer, and it belongs with the topic-grammar work
-        # rather than here. See PLAN-06.03.
-        print(f"   {len(MANAGERS) - len(skipped)} configs published, 0 statuses - this agent runs "
-              f"none of them, so it speaks for none of them. Not published (a protocol "
-              f"owns that topic): {', '.join(skipped) or 'none'}.")
+        """Kept for callers of the old name: it publishes the heartbeat only."""
+        self.publish_heartbeat()
 
     def heartbeat_topic(self):
-        return f"{TOPIC_BASE}/Heartbeat"
+        return HEARTBEAT_TOPIC
 
     def heartbeat(self, status):
         """The heartbeat document; the same shape ONLINE (published on connect)
         and OFFLINE (the Last Will, and the clean-stop message)."""
+        with self._roster_lock:
+            roster = {token: dict(info) for token, info in sorted(self.roster.items())}
+        if status != "ONLINE":
+            roster = {}
         return {
             "agent": "APK:BareMetal_MQTT_Exchange",
             "device_id": self.device_id,
             "status": status,
             "broker": f"{self.connected_broker}:{self.connected_port}",
             "timestamp": time.time(),
-            "active_managers": len(MANAGERS),
+            # Plugins that described themselves at incoming/api, as seen by
+            # this agent — observed, not declared.
+            "contract_version": exchange_bus.CONTRACT_VERSION,
+            "active_managers": len(roster),
+            "managers": roster,
         }
 
     def publish_telemetry_loop(self):
@@ -287,7 +225,7 @@ class ComprehensiveMqttExchangeAgent:
 
             # Publish continuous telemetry from every manager
             # ESP32 Telemetry
-            esp32_topic = f"{MANAGERS['esp32_beskar2d2']['topic']}/telemetry"
+            esp32_topic = f"{DEMO_ROOT}/ESP32_Beskar2d2/telemetry"
             esp32_data = {
                 "bldc_rpm": 1200 + (step % 10) * 45,
                 "hall_sensor": round(2.5 + (step % 4) * 0.1, 2),
@@ -297,7 +235,7 @@ class ComprehensiveMqttExchangeAgent:
             self.client.publish(esp32_topic, json.dumps(esp32_data))
 
             # HAL Fader Telemetry
-            fader_topic = f"{MANAGERS['hal_fader_manager']['topic']}/telemetry"
+            fader_topic = f"{DEMO_ROOT}/HAL_Fader/telemetry"
             fader_data = {
                 "ch1_db": round(-6.0 + (step % 6) * 0.5, 1),
                 "ch2_db": round(-12.0 + (step % 4) * 0.2, 1),
@@ -311,8 +249,9 @@ class ComprehensiveMqttExchangeAgent:
         self.connected_port = port
 
         print(f"🚀 Starting Bare Metal MQTT Exchange Agent on {description} ({host}:{port})...")
-        self.client = mqtt.Client(client_id=f"BareMetal_Exchange_{self.device_id}")
+        self.client = exchange_bus.new_client(f"BareMetal_Exchange_{self.device_id}")
         self.client.on_connect = self.on_connect
+        self.client.on_message = self.on_message
         # 🔒 THE LAST WILL. The retained ONLINE heartbeat used to be published
         # once with no will, so after a crash or a kill the broker kept saying
         # ONLINE for a process that was gone — unreachable is dead, and the bus
@@ -351,7 +290,8 @@ def main():
                                            demo_telemetry=args.demo)
     if args.dry_run:
         print("✅ [OK] MQTT Agent standalone dry-run verification successful.")
-        print(f"   Registered {len(MANAGERS)} manager topics.")
+        print(f"   No manager table: the roster is read from {API_FILTER}.")
+        print(f"   Heartbeat at {HEARTBEAT_TOPIC}; brokers {[f'{h}:{p}' for h, p, _ in MQTT_BROKERS]}.")
         return
     agent.run()
 

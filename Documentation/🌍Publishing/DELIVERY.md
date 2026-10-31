@@ -28,9 +28,7 @@ the node's state volume (`docker-compose.yml` there). The build context is the A
 ## Test
 
 ```sh
-python3 test/check-manager-config-topics.py   # no System/Protocols/{token}/config written
-python3 test/check-store-roundtrip.py          # schema + promotion round trip, temp DB
-python3 mqtt_agent.py --dry-run                # registry loads
+./check.sh     # py_compile, --dry-run, and every test/check-*.py — no broker, no runtime DB
 ```
 
 Smoke (`.apk.scripts/smoke.py`) checks only that HEAD is pushed — see
@@ -41,3 +39,39 @@ Smoke (`.apk.scripts/smoke.py`) checks only that HEAD is pushed — see
 - No CI workflow in this repository, and the root `ci.yml` does not run these two tests.
 - The image is rebuilt by hand; nothing rebuilds BareMetal when this repo changes.
 - The Last Will was verified by hand against a live broker (scratch namespace, `kill -9`), not by a test.
+
+## Delivered from the 2026-10-30 audit
+
+Part of the NODE.BareMetal image (agents `mqtt-exchange`, `mqtt-store`); takes effect when the owner rebuilds
+`NODE.BareMetal`. Verified with `./check.sh` (5 lanes, 0 failed) and a read-only `clear-retained-status.py --list`
+against the live broker.
+
+- **Hard-coded MANAGERS table removed** — `mqtt_agent.py` no longer carries the 14-entry table and
+  `config.ini [hardware_managers]` is gone; the agent subscribes to `APK.audio/System/Protocols/+/incoming/api`
+  and reports the plugins that described themselves as `managers`/`active_managers` in its retained heartbeat.
+  It owns no manager, so it now writes no `<manager>/config` at all (it used to write four under
+  `System/BareMetal/`). Pinned by `test/check-manager-config-topics.py` and the new `test/check-heartbeat.py`.
+  The four retained configs the old agent left are listed by `clear-retained-status.py --list` (needs owner:
+  `--clear` after the node is rebuilt — PROTOCOL.discovery.NMOS's bridge will then withdraw the
+  ESP32_Beskar2d2 / HAL_Fader declarations, which nothing runs).
+- **Broker credentials** — new `exchange_bus.py` is the one connect helper for all three scripts:
+  `new_client()` applies `APK_MQTT_USERNAME`/`APK_MQTT_PASSWORD` (both or anonymous, via
+  `apkaudio_contracts.broker_auth`). Checked in `test/check-store-roundtrip.py`.
+- **log_retention_days implemented, batch_write_size read** — `MqttDatabaseManager.prune()` deletes
+  `mqtt_logs`/`telemetry_history` rows older than the configured days at start and hourly; the commit size is
+  `[database] batch_write_size` instead of a hard-coded 500. Every remaining `config.ini` key is read; the inert
+  ones were removed. Checked in `test/check-store-roundtrip.py` (aged rows pruned, new kept, 0 keeps all).
+- **Topic roots from apkaudio_contracts** — `exchange_bus.py` takes `ROOT`, the `incoming`/`api` leaves and
+  `broker_auth` from the contracts package (installed, or the nearest ancestor `contracts/python`); the
+  `[topics]` section is gone.
+- **One check command + heartbeat payload test** — `./check.sh` runs py_compile, `--dry-run` and every
+  `test/check-*.py`; `test/check-heartbeat.py` pins the heartbeat keys, the roster, retraction and the Last Will
+  shape. (No new CI gating: the root CI verifies nothing by design.)
+- **Deployment contract owned here** — ARCHITECTURE.md "Install contract" states the files, Python,
+  `requirements.txt` (new), contracts, environment, entry points and restart policy any host must provide;
+  NODE.BareMetal's COPY is the one host and is described against it. Kept by design: no image of its own —
+  both scripts are roster agents of the node supervisor, which owns their restart and state volume.
+- **Cross-script import removed** — `clear-retained-status.py` imports `exchange_bus`, not `mqtt_agent`, and
+  carries the old agent's 14 topics as history (`LEGACY_MANAGER_TOPICS`); a `/config` is cleared only when it has
+  the old agent's own shape.
+

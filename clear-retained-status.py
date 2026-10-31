@@ -19,39 +19,71 @@ forget -- which is why it is a file rather than a sentence in a plan.
     python3 clear-retained-status.py                # dry run: what would be cleared
     python3 clear-retained-status.py --clear        # actually clear them
 
-Only `<manager topic>/status` topics from this file's own `MANAGERS` table are
-touched. Nothing else on the bus is written, and `--clear` has to be typed.
+Only the `/status` and `/config` of the fourteen topics the old agent's
+manager table named (LEGACY_MANAGER_TOPICS below) are touched, and only when
+the retained payload has the old agent's own shape (`ours()`), so a runner's
+config on the same topic is never cleared. `--clear` has to be typed.
 
 See PLAN-06.03.
 """
 
 import argparse
+import json
 import sys
 import time
 
 try:
-    import paho.mqtt.client as mqtt
+    import paho.mqtt.client  # noqa: F401
 except ImportError:
     sys.exit("❌ paho-mqtt is required:  pip install paho-mqtt")
 
-from mqtt_agent import MANAGERS, MQTT_BROKERS
+import exchange_bus
+
+# WHAT OLDER VERSIONS OF mqtt_agent.py LEFT RETAINED, AS HISTORY — NOT A ROSTER.
+# The agent no longer carries a manager table (2026-10-30 audit, #1) and this
+# file no longer imports it (#8). These are the fourteen topics its old table
+# named; each one's `/status` was a false retained ONLINE, and each one's
+# `/config` a document it had no business writing. They are frozen here
+# because they are the agent's own past writes, which no bus read can tell
+# apart from a live owner's on the /status side.
+_S = exchange_bus.SYSTEM
+LEGACY_MANAGER_TOPICS = (
+    f"{_S}/BareMetal/ESP32_Beskar2d2", f"{_S}/BareMetal/HAL_Fader",
+    f"{_S}/Protocols/aes70", f"{_S}/Protocols/osc", f"{_S}/Protocols/midi",
+    f"{_S}/Protocols/visa", f"{_S}/Protocols/ptp", f"{_S}/Protocols/avb",
+    f"{_S}/Protocols/sap", f"{_S}/Protocols/dante", f"{_S}/Protocols/nmos",
+    f"{_S}/Protocols/mqtt", f"{_S}/BareMetal/MonitorProbes/LinuxDesktop",
+    f"{_S}/BareMetal/HID/SpaceNavigator",
+)
 
 
 def _client(client_id):
-    """paho 2.x requires the callback API version; paho 1.x does not accept it.
-
-    Both are in the wild on this bench, and a probe that dies on an import
-    detail is a probe nobody runs.
-    """
-    try:
-        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION1, client_id=client_id)
-    except (AttributeError, TypeError):
-        return mqtt.Client(client_id=client_id)
+    """exchange_bus.new_client: either paho, the bench credentials applied."""
+    return exchange_bus.new_client(client_id)
 
 
 def targets():
-    """The `/status` topics this agent is responsible for having published."""
-    return sorted(f"{info['topic']}/status" for info in MANAGERS.values())
+    """Every topic this agent may once have written retained."""
+    return sorted([f"{t}/status" for t in LEGACY_MANAGER_TOPICS]
+                  + [f"{t}/config" for t in LEGACY_MANAGER_TOPICS])
+
+
+def ours(topic, payload):
+    """Is this retained message one the old agent wrote? Every legacy /status
+    is (nothing else publishes those shapes there any more — the runners write
+    their own and retain them under their own Last Will, which this never
+    touches: see the /status check). A /config is ours ONLY when it carries the
+    agent's own `"source": "APK:BareMetal"` + `"manager"` shape — a runner's
+    config on the same topic is left alone."""
+    try:
+        doc = json.loads(payload)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    if topic.endswith("/config"):
+        return doc.get("source") == "APK:BareMetal" and "manager" in doc
+    return doc.get("state") == "ONLINE" and doc.get("health") == "GOOD"
 
 
 def collect(host, port, seconds=3.0):
@@ -76,15 +108,16 @@ def collect(host, port, seconds=3.0):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument("--host", default=MQTT_BROKERS[0][0])
-    parser.add_argument("--port", type=int, default=MQTT_BROKERS[0][1])
+    first = exchange_bus.broker_candidates()[0]
+    parser.add_argument("--host", default=first[0])
+    parser.add_argument("--port", type=int, default=first[1])
     parser.add_argument("--list", action="store_true", help="show what is retained and stop")
     parser.add_argument("--clear", action="store_true",
                         help="publish an empty retained payload to each, removing it")
     args = parser.parse_args()
 
-    print(f"🔎 {args.host}:{args.port} - checking {len(targets())} status topics")
-    retained = collect(args.host, args.port)
+    print(f"🔎 {args.host}:{args.port} - checking {len(targets())} retained topics")
+    retained = {t: p for t, p in collect(args.host, args.port).items() if ours(t, p)}
 
     if not retained:
         print("✅ nothing retained on any of them. Nothing to clear.")
@@ -108,7 +141,7 @@ def main():
     client.loop_stop()
     client.disconnect()
 
-    left = collect(args.host, args.port)
+    left = {t: p for t, p in collect(args.host, args.port).items() if ours(t, p)}
     if left:
         print(f"\n❌ {len(left)} still retained: {sorted(left)}")
         return 1

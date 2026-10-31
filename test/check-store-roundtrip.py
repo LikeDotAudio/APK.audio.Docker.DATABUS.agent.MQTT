@@ -136,6 +136,39 @@ with tempfile.TemporaryDirectory() as scratch:
     check("a non-JSON payload is logged and does not raise",
           len(store.query_recent_logs(limit=99)) == before + 1)
 
+# --- config.ini [database] is read, and retention prunes (2026-10-30 audit #3) --
+check("batch_write_size comes from config.ini",
+      database_module.COMMIT_ROWS == database_module._config.getint("database", "batch_write_size"),
+      repr(database_module.COMMIT_ROWS))
+check("log_retention_days comes from config.ini",
+      database_module.LOG_RETENTION_DAYS == database_module._config.getfloat("database", "log_retention_days"),
+      repr(database_module.LOG_RETENTION_DAYS))
+with tempfile.TemporaryDirectory() as scratch:
+    store = database_module.MqttDatabaseManager(database_path=os.path.join(scratch, "prune.db"),
+                                                retention_days=30, commit_rows=2)
+    store.log_message("System/old/state", "1")
+    store.log_message("System/old/telemetry", '{"device_id":"d","v":1}')
+    check("commit_rows commits on its own at the configured size", store._pending == 0, repr(store._pending))
+    store.flush()
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE mqtt_logs SET received_at = received_at - 31*86400")
+        connection.execute("UPDATE telemetry_history SET timestamp = timestamp - 31*86400")
+    store.log_message("System/new/state", "2")
+    deleted = store.prune()
+    remaining = [row[0] for row in store.query_recent_logs(limit=9)]
+    check("prune deletes rows older than retention, keeps the new one",
+          deleted == 3 and remaining == ["System/new/state"], f"deleted={deleted} remaining={remaining}")
+    keep = database_module.MqttDatabaseManager(database_path=os.path.join(scratch, "keep.db"),
+                                               retention_days=0)
+    keep.log_message("System/x", "1")
+    check("retention 0 keeps everything", keep.prune() == 0)
+
+# --- broker credentials are read the house way (2026-10-30 audit #2) ---------
+exchange_bus = sys.modules.get("exchange_bus") or load("exchange_bus")
+check("both APK_MQTT_* set is a credential",
+      exchange_bus.credentials({"APK_MQTT_USERNAME": "u", "APK_MQTT_PASSWORD": "p"}) == ("u", "p"))
+check("half set is anonymous", exchange_bus.credentials({"APK_MQTT_USERNAME": "u"}) is None)
+
 print()
 if failures:
     print(f"FAILED: {len(failures)} check(s) -- " + "; ".join(failures))
