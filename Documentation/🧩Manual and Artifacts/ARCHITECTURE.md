@@ -28,10 +28,12 @@ Not in a container of its own. `NODE.BareMetal`'s Dockerfile copies this reposit
 1. `find_working_broker()` TCP-probes `exchange_bus.broker_candidates()`, or the `--broker/--port` given;
    falls back to loopback.
 2. `run()` builds the client with `exchange_bus.new_client()`, sets the retained Last Will — the
-   heartbeat with `status: OFFLINE` and an empty roster — on `APK.audio/System/Heartbeat`, connects, and
+   AgentHeartbeat with `status: offline`, `lastBeat` = connect time and an empty roster — on
+   `APK.audio/System/Agents/BareMetal_MQTT_Exchange` (the contracts' `agents` family), connects, and
    starts the paho loop.
 3. `on_connect()` subscribes to `APK.audio/System/Protocols/+/incoming/api` and publishes the retained
-   ONLINE heartbeat. There is **no manager table**: every plugin's retained self-description replays on
+   online AgentHeartbeat, then re-publishes it every `BEAT_INTERVAL_S` (10 s, the contracts'
+   `BEAT_INTERVAL_MS`) from `beat_loop()`. There is **no manager table**: every plugin's retained self-description replays on
    subscribe, `on_message()` adds it to `roster` (an empty retained payload removes it), and the heartbeat
    is republished whenever the set of tokens changes. It writes no `<manager>/config` and no `/status`.
 4. `publish_telemetry_loop()` idles, or with `--demo` publishes synthetic ESP32/HAL_Fader telemetry every 1.5 s.

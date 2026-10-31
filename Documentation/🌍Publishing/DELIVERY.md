@@ -75,3 +75,20 @@ against the live broker.
   carries the old agent's 14 topics as history (`LEGACY_MANAGER_TOPICS`); a `/config` is cleared only when it has
   the old agent's own shape.
 
+### From the SDK/contracts audit (2026-10-30, LOOSE-sdk-databus-agent-mqtt)
+
+- **BM-02 broker credentials** — delivered in the round above: `exchange_bus.new_client()` applies
+  `APK_MQTT_USERNAME`/`APK_MQTT_PASSWORD` through `apkaudio_contracts.broker_auth.credentials()` for all three
+  sessions (agent, store, clearer).
+- **BM-04 AgentHeartbeat** — the heartbeat is now an AgentHeartbeat: `schemaVersion` 1, agent
+  `BareMetal_MQTT_Exchange`, lowercase `online`/`offline`, ISO `startedAt`/`lastBeat`, `host`, `pid` (the roster
+  rides as tolerated extra fields); re-published retained every 10 s (`BEAT_INTERVAL_MS`) by `beat_loop()`; the
+  Last Will is `offline` with `lastBeat` = connect time (H2). `test/check-heartbeat.py` validates it with rules it
+  first proves against all 9 `contracts/vectors/payloads/AgentHeartbeat` valid/invalid vectors.
+- **BM-06 declared topics** — the heartbeat moved from the undeclared `APK.audio/System/Heartbeat` to
+  `APK.audio/System/Agents/BareMetal_MQTT_Exchange`, built with `apkaudio_contracts.families.topic('agents', …)`;
+  manager topics no longer exist (no table) and the `[topics]` keys were deleted in the round above. Needs owner:
+  run `clear-retained-status.py --clear` after the node rebuild — it now also retracts the old retained
+  `System/Heartbeat` (only when it carries the old agent id). DockTor's `K8/topics.sh` attributes the new agent id
+  to Node-BareMetal (same batch).
+

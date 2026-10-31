@@ -63,9 +63,12 @@ def _client(client_id):
 
 
 def targets():
-    """Every topic this agent may once have written retained."""
+    """Every topic this agent may once have written retained — plus its old
+    heartbeat at the undeclared System/Heartbeat (it beats at System/Agents/
+    BareMetal_MQTT_Exchange since the SDK/contracts audit, BM-06)."""
     return sorted([f"{t}/status" for t in LEGACY_MANAGER_TOPICS]
-                  + [f"{t}/config" for t in LEGACY_MANAGER_TOPICS])
+                  + [f"{t}/config" for t in LEGACY_MANAGER_TOPICS]
+                  + [exchange_bus.LEGACY_HEARTBEAT])
 
 
 def ours(topic, payload):
@@ -81,6 +84,8 @@ def ours(topic, payload):
         return False
     if not isinstance(doc, dict):
         return False
+    if topic == exchange_bus.LEGACY_HEARTBEAT:
+        return doc.get("agent") == "APK:BareMetal_MQTT_Exchange"
     if topic.endswith("/config"):
         return doc.get("source") == "APK:BareMetal" and "manager" in doc
     return doc.get("state") == "ONLINE" and doc.get("health") == "GOOD"

@@ -19,6 +19,7 @@ Broker Discovery:
   broker turns a local outage into a disclosure. See PLAN-06.01.
 """
 
+import os
 import json
 import time
 import socket
@@ -26,7 +27,7 @@ import argparse
 import threading
 
 import exchange_bus
-from exchange_bus import HEARTBEAT_TOPIC, API_FILTER, PROTOCOLS
+from exchange_bus import HEARTBEAT_TOPIC, API_FILTER, PROTOCOLS, AGENT_ID, BEAT_INTERVAL_S
 
 # 🔒 Order matters, and it was backwards. find_working_broker() takes the first
 # entry that answers; the configured broker goes first, then the loopback, and
@@ -66,6 +67,11 @@ def token_of(topic):
     return parts[0] if len(parts) == 3 and parts[0] else None
 
 
+def iso(epoch):
+    """ISO-8601 UTC with milliseconds, the AgentHeartbeat datetime form."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch)) + f".{int(epoch * 1000) % 1000:03d}Z"
+
+
 def summarise_api(payload):
     """The few fields of a plugin's self-description worth carrying in a roster."""
     try:
@@ -97,6 +103,8 @@ class ComprehensiveMqttExchangeAgent:
         # retained payload is a plugin retracting itself and leaves the roster.
         self.roster = {}
         self._roster_lock = threading.Lock()
+        self.started_at = time.time()
+        self.connected_at = self.started_at
 
     def find_working_broker(self):
         """Scans local and public MQTT brokers to find an active server."""
@@ -169,7 +177,7 @@ class ComprehensiveMqttExchangeAgent:
         was a standing false claim (PLAN-06.03), and a `<manager>/config` it
         wrote replaced the runner's own (measured 2026-10-25). It speaks only
         for itself."""
-        self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("ONLINE")),
+        self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("online")),
                             qos=1, retain=True)
 
     def publish_all_managers(self):
@@ -179,25 +187,44 @@ class ComprehensiveMqttExchangeAgent:
     def heartbeat_topic(self):
         return HEARTBEAT_TOPIC
 
-    def heartbeat(self, status):
-        """The heartbeat document; the same shape ONLINE (published on connect)
-        and OFFLINE (the Last Will, and the clean-stop message)."""
+    def heartbeat(self, status, will=False):
+        """An AgentHeartbeat (contracts/src/heartbeat.ts, schemaVersion 1).
+
+        `online` every BEAT_INTERVAL_S while running; `offline` as the Last
+        Will and on a clean stop. On the will, `lastBeat` is the CONNECT time
+        (the contract's H2: a will is composed once, at CONNECT) and no roster
+        is claimed. The extra fields (device_id, broker, contract_version,
+        active_managers, managers) are tolerated by the schema and carry the
+        roster this agent observed at incoming/api."""
         with self._roster_lock:
             roster = {token: dict(info) for token, info in sorted(self.roster.items())}
-        if status != "ONLINE":
+        if status != "online":
             roster = {}
         return {
-            "agent": "APK:BareMetal_MQTT_Exchange",
-            "device_id": self.device_id,
+            "schemaVersion": 1,
+            "agent": AGENT_ID,
             "status": status,
+            "startedAt": iso(self.connected_at if will else self.started_at),
+            "lastBeat": iso(self.connected_at if will else time.time()),
+            "host": socket.gethostname(),
+            "pid": os.getpid(),
+            "device_id": self.device_id,
             "broker": f"{self.connected_broker}:{self.connected_port}",
-            "timestamp": time.time(),
-            # Plugins that described themselves at incoming/api, as seen by
-            # this agent — observed, not declared.
             "contract_version": exchange_bus.CONTRACT_VERSION,
             "active_managers": len(roster),
             "managers": roster,
         }
+
+    def beat_loop(self):
+        """H3: re-publish the retained online beat every BEAT_INTERVAL_S, so a
+        reader applying beatIsFresh sees it fresh; the will covers a death."""
+        while True:
+            time.sleep(BEAT_INTERVAL_S)
+            if self.client is not None:
+                try:
+                    self.publish_heartbeat()
+                except Exception as err:                       # pragma: no cover
+                    print(f"⚠️ [MQTT Exchange Agent] beat failed: {err}")
 
     def publish_telemetry_loop(self):
         """⚠️ SYNTHETIC. Every number below is arithmetic on a step counter.
@@ -256,17 +283,19 @@ class ComprehensiveMqttExchangeAgent:
         # once with no will, so after a crash or a kill the broker kept saying
         # ONLINE for a process that was gone — unreachable is dead, and the bus
         # must say so without the dead process's help. (LOOSE-agent-mqtt-mqtt-agent)
-        self.client.will_set(self.heartbeat_topic(), json.dumps(self.heartbeat("OFFLINE")),
+        self.connected_at = time.time()
+        self.client.will_set(self.heartbeat_topic(), json.dumps(self.heartbeat("offline", will=True)),
                              qos=1, retain=True)
 
         try:
             self.client.connect(host, port, 60)
             self.client.loop_start()
+            threading.Thread(target=self.beat_loop, name="beat", daemon=True).start()
             self.publish_telemetry_loop()
         except KeyboardInterrupt:
             print("\n🛑 Stopping MQTT Exchange Agent...")
             # A clean DISCONNECT does not fire the will, so say OFFLINE ourselves.
-            self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("OFFLINE")),
+            self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("offline")),
                                 qos=1, retain=True).wait_for_publish(2)
             self.client.loop_stop()
             self.client.disconnect()

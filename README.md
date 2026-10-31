@@ -21,14 +21,14 @@ this whole repository to `/app/BareMetal/Storage:MQTT` and its `agents.json` sta
 | Path | What it does |
 |---|---|
 | `exchange_bus.py` | What the scripts share: `config.ini`, `apkaudio_contracts` (topic root, `incoming/api` leaves, `broker_auth`), the broker list (configured, then `127.0.0.1:1883` — **no public fallback**) and one paho constructor that applies `APK_MQTT_USERNAME`/`APK_MQTT_PASSWORD` |
-| `mqtt_agent.py` | Sets a retained Last Will (`status: OFFLINE`) on `APK.audio/System/Heartbeat`, subscribes to `APK.audio/System/Protocols/+/incoming/api`, and publishes a retained ONLINE heartbeat carrying `managers` — the plugins that described themselves there — and `contract_version`. **No manager table**, and it writes no `<manager>/config` or `/status`: it runs none of them. `--dry-run` without a broker; `--demo` turns on **synthetic** telemetry (off by default) |
+| `mqtt_agent.py` | Sets a retained Last Will (`status: offline`) on `APK.audio/System/Agents/BareMetal_MQTT_Exchange`, subscribes to `APK.audio/System/Protocols/+/incoming/api`, and publishes a retained AgentHeartbeat (`status: online`, every 10 s) carrying `managers` — the plugins that described themselves there — and `contract_version`. **No manager table**, and it writes no `<manager>/config` or `/status`: it runs none of them. `--dry-run` without a broker; `--demo` turns on **synthetic** telemetry (off by default) |
 | `mqtt_db_manager.py` | `--init` builds the schema; `--listen` subscribes to `#` and logs every message to `mqtt_logs`, promotes `/config` payloads into `manager_configs` and numeric telemetry into `telemetry_history`; `--query` prints recent rows. File: `$APK_MQTT_DB`, else `mqtt_exchange.db` beside the script. Commits batched (`APK_MQTT_DB_COMMIT_S`, default 1 s, or `[database] batch_write_size` rows); rows older than `[database] log_retention_days` are pruned at start and hourly |
 | `clear-retained-status.py` | `--list` / dry run / `--clear`: removes the stale retained `/status` and `/config` an older version of the agent left on the broker (its own shape only) |
 | `config.ini` | `[mqtt] host`, `tcp_port`; `[database] log_retention_days`, `batch_write_size`. Every key is read |
 | `requirements.txt` | paho-mqtt |
 | `check.sh` | every check, one command, no broker |
 | `test/check-manager-config-topics.py` | No `/config` written anywhere, no `MANAGERS` table, heartbeat only |
-| `test/check-heartbeat.py` | Heartbeat shape, roster from `incoming/api`, retraction, Last Will |
+| `test/check-heartbeat.py` | AgentHeartbeat shape (rules proven against the contracts' vectors), topic, beat interval, roster from `incoming/api`, retraction, Last Will |
 | `test/check-store-roundtrip.py` | Schema, promotion, batch size, retention, credentials — temp DB, no broker |
 
 In the BareMetal image `APK_MQTT_DB=/var/lib/apkaudio/mqtt_exchange.db` (the state volume), because compose
@@ -52,7 +52,8 @@ The install contract for any host (files, environment, entry points) is in
 
 `./check.sh` — py_compile, `--dry-run`, and the three `test/check-*.py` (measured 2026-10-30: 0 failed).
 The Last Will was also verified by hand against the live broker in a scratch namespace: retained heartbeat
-reads `ONLINE` while the agent runs and `OFFLINE` one second after `kill -9`.
+read `ONLINE` while the agent ran and `OFFLINE` one second after `kill -9` (measured before the heartbeat
+became an AgentHeartbeat; the will is registered the same way).
 
 ## Philosophy
 

@@ -45,7 +45,8 @@ def main():
     assert not hasattr(agent_module, "MANAGERS"), "the hard-coded MANAGERS table is back"
     print("  ok    no hard-coded MANAGERS table")
     topics = [t for t, _, _ in agent.client.sent]
-    assert topics == ["APK.audio/System/Heartbeat"], f"published more than its heartbeat: {topics}"
+    assert topics == ["APK.audio/System/Agents/BareMetal_MQTT_Exchange"], \
+        f"published more than its heartbeat: {topics}"
     print("  ok    the heartbeat is the only thing it publishes on connect")
     print("\nexchange agent: speaks only for itself")
 

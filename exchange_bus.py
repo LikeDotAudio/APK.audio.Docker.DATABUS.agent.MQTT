@@ -71,7 +71,27 @@ ROOT = getattr(_contracts, "ROOT", "APK.audio")
 CONTRACT_VERSION = getattr(_contracts, "CONTRACT_VERSION", None)
 SYSTEM = f"{ROOT}/System"
 PROTOCOLS = f"{SYSTEM}/Protocols"
-HEARTBEAT_TOPIC = f"{SYSTEM}/Heartbeat"
+# THE AGENT'S LIVENESS, AS AN AgentHeartbeat (SDK/contracts audit BM-04/BM-06):
+# retained at the contracts' `agents` family, System/Agents/<agent>, not the
+# undeclared System/Heartbeat this agent used until 2026-10-30 (LEGACY_HEARTBEAT,
+# cleared by clear-retained-status.py). AGENT_ID matches ^[A-Za-z0-9_-]+$.
+AGENT_ID = "BareMetal_MQTT_Exchange"
+LEGACY_HEARTBEAT = f"{SYSTEM}/Heartbeat"
+# contracts/src/heartbeat-rule.ts BEAT_INTERVAL_MS (10 000); the Python binding
+# does not export it yet, so the same number is used unless it does.
+BEAT_INTERVAL_S = getattr(_contracts, "BEAT_INTERVAL_MS", 10_000) / 1000.0
+
+
+def contract_topic(family, fallback, **args):
+    """apkaudio_contracts.families.topic(family, **args), or `fallback`."""
+    try:
+        from apkaudio_contracts import families
+        return families.topic(family, **args)
+    except Exception:
+        return fallback
+
+
+HEARTBEAT_TOPIC = contract_topic("agents", f"{SYSTEM}/Agents/{AGENT_ID}", agent=AGENT_ID)
 LEAF_API = getattr(getattr(_contracts, "topics", None), "LEAF_API", "api")
 INCOMING = getattr(_contracts, "DIR_INCOMING", "incoming")
 # Every plugin's retained self-description (plugin-api-over-bus): one document
