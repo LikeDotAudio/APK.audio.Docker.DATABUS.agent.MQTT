@@ -8,7 +8,7 @@ this whole repository to `/app/BareMetal/Storage:MQTT` and its `agents.json` sta
 | | |
 |---|---|
 | **Family** | DATABUS — what moves |
-| **Category** | Bus agent (Python, paho-mqtt) + local store (SQLite); a stub Rust crate |
+| **Category** | Bus agent (Python, paho-mqtt) + local store (SQLite) |
 | **Pipeline Stage** | Transport → local record: a node-side tape of the bus, beside (not instead of) `Broker-SqlCapture`'s SQL delta capture |
 | **Web Portal Entry** | None. No port, no HTTP |
 | **Runs as** | agents `mqtt-exchange` and `mqtt-store` in `PODS/POD.THICK/NODE.BareMetal/SRC/agents.json` |
@@ -24,7 +24,6 @@ this whole repository to `/app/BareMetal/Storage:MQTT` and its `agents.json` sta
 | `mqtt_db_manager.py` | `--init` builds the schema; `--listen` subscribes to `#` and logs every message to `mqtt_logs`, promotes `/config` payloads into `manager_configs` and numeric telemetry into `telemetry_history`; `--query` prints recent rows. File: `$APK_MQTT_DB`, else `mqtt_exchange.db` beside the script. Commits batched (`APK_MQTT_DB_COMMIT_S`, default 1 s, or 500 rows) |
 | `clear-retained-status.py` | `--list` / dry run / `--clear`: removes the stale retained `<manager>/status` topics an older version of the agent left on the broker |
 | `config.ini` | Only `[mqtt] host`, `[mqtt] tcp_port` and `[topics] base` are read. `ws_port`, `client_id`, `qos`, `control_sub`, `[database]` and `[hardware_managers]` are inert |
-| `Cargo.toml`, `src/main.rs` | `apkaudio-plugin-storage-mqtt`: its own workspace, depends on `apkaudio-contracts`, and today only prints its name |
 | `test/check-manager-config-topics.py` | Asserts the agent never writes `System/Protocols/{token}/config` |
 | `test/check-store-roundtrip.py` | Schema round trip in a temp DB, no broker |
 
@@ -39,7 +38,6 @@ python3 mqtt_agent.py --dry-run             # registry check, no broker
 python3 mqtt_agent.py [--broker H] [--port N] [--device-id ID] [--demo]
 python3 mqtt_db_manager.py --init|--listen|--query [--broker H] [--port N]
 python3 clear-retained-status.py --list
-cargo run                                   # the stub crate
 ```
 
 ## Testing
@@ -52,7 +50,6 @@ Measured 2026-10-30:
 - Last Will, against the live broker in a scratch namespace: retained heartbeat reads `ONLINE` while the
   agent runs and `OFFLINE` one second after `kill -9`.
 - `python3 mqtt_agent.py --dry-run` — "Registered 14 manager topics".
-- `cargo run` — builds and prints `APK.audio BareMetal Plugin: Storage MQTT`.
 
 ## Philosophy
 

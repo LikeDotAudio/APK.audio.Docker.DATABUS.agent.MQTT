@@ -31,7 +31,6 @@ the node's state volume (`docker-compose.yml` there). The build context is the A
 python3 test/check-manager-config-topics.py   # no System/Protocols/{token}/config written
 python3 test/check-store-roundtrip.py          # schema + promotion round trip, temp DB
 python3 mqtt_agent.py --dry-run                # registry loads
-cargo run                                      # the stub crate builds
 ```
 
 Smoke (`.apk.scripts/smoke.py`) checks only that HEAD is pushed — see
@@ -42,4 +41,3 @@ Smoke (`.apk.scripts/smoke.py`) checks only that HEAD is pushed — see
 - No CI workflow in this repository, and the root `ci.yml` does not run these two tests.
 - The image is rebuilt by hand; nothing rebuilds BareMetal when this repo changes.
 - The Last Will was verified by hand against a live broker (scratch namespace, `kill -9`), not by a test.
-- The Rust stub is not built by any image or CI.

@@ -46,10 +46,11 @@ Not in a container of its own. `NODE.BareMetal`'s Dockerfile copies this reposit
 `--list` shows retained `<manager>/status` topics; no flag is a dry run; `--clear` publishes a
 zero-length retained payload to each, for `MANAGERS` entries only.
 
-## The Rust crate
+## No Rust crate
 
-`Cargo.toml` / `src/main.rs`: `apkaudio-plugin-storage-mqtt`, its own workspace, depends on
-`apkaudio-contracts` by path, and only prints its name. Nothing builds it into an image.
+There was one, `apkaudio-plugin-storage-mqtt` (`Cargo.toml`, `src/main.rs`), that only printed its name
+and was built into no image. It was removed under the no-dead-code rule (LOOSE-stub-crates); both agents
+are Python.
 
 ## Files
 

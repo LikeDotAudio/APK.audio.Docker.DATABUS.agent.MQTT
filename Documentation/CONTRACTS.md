@@ -2,8 +2,8 @@
 
 Part of the **APK.audio** contracts framework (`contracts/` at the APK.audio repository root:
 `@apkaudio/contracts` for TypeScript, `apkaudio-contracts` for Rust, `apkaudio_contracts` for Python).
-The Rust stub links `apkaudio-contracts`; the Python agents do not import `apkaudio_contracts` and spell
-their topics themselves.
+Nothing here links them: the two Python agents do not import `apkaudio_contracts` and spell their topics
+themselves.
 
 ---
 
