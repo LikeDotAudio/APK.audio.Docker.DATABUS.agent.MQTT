@@ -97,3 +97,5 @@ against the live broker.
 - Node-BareMetal was rebuilt with this agent (AgentHeartbeat at `System/Agents/BareMetal_MQTT_Exchange`).
 - **Stale retained documents cleared** — `clear-retained-status.py --clear` run on the live broker (as the operator identity) after the go-live: 5 cleared (four old `System/BareMetal/*/config` and the old `System/Heartbeat`); a re-run of `--list` shows nothing retained.
 
+## Releases
+- **Released `2.0.0`, tag `v2.0.0`** (2026-11-01, ROAD-3452, the owner's V2) — no SDK pin; every manifest says 2.0.0; GitHub release `v2.0.0`.
