@@ -138,6 +138,12 @@ class ComprehensiveMqttExchangeAgent:
             except Exception as e:
                 print(f"❌ Failed ({e})")
 
+        if self.custom_broker:
+            # A broker NAMED on the command line is the one meant: keep it and let
+            # connect_async retry it. Falling back to 127.0.0.1:1883 put a test run on the
+            # live bench broker under the real agent's client id (2026-11-01).
+            print(f"⚠️ {self.custom_broker}:{self.custom_port or 1883} unreachable — retrying it, never another broker")
+            return self.custom_broker, self.custom_port or 1883, "Custom Specified Broker (retrying)"
         print("⚠️ No reachable broker found. Defaulting to local loopback (127.0.0.1:1883)...")
         return "127.0.0.1", 1883, "Local Loopback Fallback"
 
