@@ -27,6 +27,7 @@ import argparse
 import threading
 
 import exchange_bus
+import loopback_telemetry
 from exchange_bus import HEARTBEAT_TOPIC, API_FILTER, PROTOCOLS, AGENT_ID, BEAT_INTERVAL_S
 
 # 🔒 Order matters, and it was backwards. find_working_broker() takes the first
@@ -48,6 +49,9 @@ MQTT_BROKERS = exchange_bus.broker_candidates()
 # --demo only: where the SYNTHETIC telemetry goes (the two topics the old
 # manager table named for the ESP32 and the fader).
 DEMO_ROOT = f"{exchange_bus.SYSTEM}/BareMetal"
+
+# The roster id in NODE.BareMetal's agents.json, and the loopback's `agent`.
+TELEMETRY_AGENT = "mqtt-exchange"
 
 # The namespace whose `{token}/config` belongs to the process running the token.
 PROTOCOLS_ROOT = PROTOCOLS + "/"
@@ -91,8 +95,13 @@ def summarise_api(payload):
 
 class ComprehensiveMqttExchangeAgent:
     def __init__(self, broker=None, port=None, device_id="console_master",
-                 demo_telemetry=False):
+                 demo_telemetry=False, telemetry=None):
         self.custom_broker = broker
+        # Loopback telemetry (loopback_telemetry.py): packets_received is an
+        # incoming/api document TAKEN into the roster; messages_published the
+        # heartbeats (and --demo lines) the client accepted. Silent by default,
+        # so a test or a --dry-run counts nothing and binds nothing.
+        self.telemetry = telemetry or loopback_telemetry.Silent(TELEMETRY_AGENT)
         self.demo_telemetry = demo_telemetry
         self.custom_port = port
         self.device_id = device_id
@@ -156,6 +165,7 @@ class ComprehensiveMqttExchangeAgent:
         token = token_of(message.topic)
         if token is None:
             return
+        self.telemetry.packet_received()
         with self._roster_lock:
             before = set(self.roster)
             if message.payload:
@@ -177,8 +187,8 @@ class ComprehensiveMqttExchangeAgent:
         was a standing false claim (PLAN-06.03), and a `<manager>/config` it
         wrote replaced the runner's own (measured 2026-10-25). It speaks only
         for itself."""
-        self.client.publish(self.heartbeat_topic(), json.dumps(self.heartbeat("online")),
-                            qos=1, retain=True)
+        self.telemetry.published(self.client.publish(
+            self.heartbeat_topic(), json.dumps(self.heartbeat("online")), qos=1, retain=True))
 
     def publish_all_managers(self):
         """Kept for callers of the old name: it publishes the heartbeat only."""
@@ -259,7 +269,7 @@ class ComprehensiveMqttExchangeAgent:
                 "proximity_mm": 150 - (step % 8) * 5,
                 "current_mA": round(120.5 + (step % 3) * 1.2, 1)
             }
-            self.client.publish(esp32_topic, json.dumps(esp32_data))
+            self.telemetry.published(self.client.publish(esp32_topic, json.dumps(esp32_data)))
 
             # HAL Fader Telemetry
             fader_topic = f"{DEMO_ROOT}/HAL_Fader/telemetry"
@@ -268,7 +278,7 @@ class ComprehensiveMqttExchangeAgent:
                 "ch2_db": round(-12.0 + (step % 4) * 0.2, 1),
                 "master_vca": round(0.707 + (step % 5) * 0.02, 3)
             }
-            self.client.publish(fader_topic, json.dumps(fader_data))
+            self.telemetry.published(self.client.publish(fader_topic, json.dumps(fader_data)))
 
     def run(self):
         host, port, description = self.find_working_broker()
@@ -288,7 +298,12 @@ class ComprehensiveMqttExchangeAgent:
                              qos=1, retain=True)
 
         try:
-            self.client.connect(host, port, 60)
+            # connect_async, not connect: a broker that is down at start is
+            # retried by paho's loop thread (backoff 1 s..2 min) instead of
+            # raising here and exiting — this printed "Retrying discovery..."
+            # and then retried nothing. Alive with nothing taken is `running`
+            # on the loopback, which is what it is.
+            self.client.connect_async(host, port, 60)
             self.client.loop_start()
             threading.Thread(target=self.beat_loop, name="beat", daemon=True).start()
             self.publish_telemetry_loop()
@@ -301,27 +316,35 @@ class ComprehensiveMqttExchangeAgent:
             self.client.disconnect()
             print("✅ Agent stopped cleanly.")
         except Exception as e:
-            print(f"❌ Broker connection error ({e}). Retrying discovery...")
+            self.telemetry.fatal(f"broker {host}:{port}: {e}")
+            print(f"❌ Broker connection error ({e}). Exiting; the supervisor restarts this agent.")
 
 def main():
     parser = argparse.ArgumentParser(description="Bare Metal Comprehensive MQTT Exchange Agent with Auto-Failover")
     parser.add_argument('--broker', default=None, help="MQTT Broker host IP/domain")
     parser.add_argument('--port', type=int, default=None, help="MQTT Broker port")
     parser.add_argument('--device-id', default="console_master", help="BareMetal hardware device identifier")
+    parser.add_argument('--telemetry-port', type=int, default=None,
+                        help="Serve GET /status + /telemetry on 127.0.0.1:PORT "
+                             "(default: $APK_TELEMETRY_PORT, which the supervisor sets "
+                             "from agents.json; neither = not served)")
     parser.add_argument('--dry-run', action='store_true', help="Run standalone verification without connecting")
     parser.add_argument('--demo', action='store_true',
                         help="Publish the SYNTHETIC telemetry loop. The numbers are "
                              "arithmetic on a step counter, not readings. Off by default.")
     args = parser.parse_args()
 
-    agent = ComprehensiveMqttExchangeAgent(broker=args.broker, port=args.port,
-                                           device_id=args.device_id,
-                                           demo_telemetry=args.demo)
     if args.dry_run:
         print("✅ [OK] MQTT Agent standalone dry-run verification successful.")
         print(f"   No manager table: the roster is read from {API_FILTER}.")
         print(f"   Heartbeat at {HEARTBEAT_TOPIC}; brokers {[f'{h}:{p}' for h, p, _ in MQTT_BROKERS]}.")
         return
+    telemetry = loopback_telemetry.start(
+        TELEMETRY_AGENT, "MQTT hardware and manager exchange — bus to SQLite",
+        exchange_bus.load_config(), port_flag=args.telemetry_port)
+    agent = ComprehensiveMqttExchangeAgent(broker=args.broker, port=args.port,
+                                           device_id=args.device_id,
+                                           demo_telemetry=args.demo, telemetry=telemetry)
     agent.run()
 
 if __name__ == '__main__':

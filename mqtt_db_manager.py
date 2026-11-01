@@ -21,6 +21,10 @@ import argparse
 import threading
 
 import exchange_bus
+import loopback_telemetry
+
+# The roster id in NODE.BareMetal's agents.json, and the loopback's `agent`.
+TELEMETRY_AGENT = "mqtt-store"
 
 # This file already LIVES in the exchange directory. Joining that name on again
 # resolved to "MQTT Data base/MQTT Data base/mqtt_exchange.db" — a second,
@@ -257,8 +261,12 @@ class MqttDatabaseManager:
             return cursor.fetchall()
 
 class MqttDatabaseSubscriber:
-    def __init__(self, database, broker="127.0.0.1", port=1883):
+    def __init__(self, database, broker="127.0.0.1", port=1883, telemetry=None):
         self.db = database
+        # Loopback telemetry: packets_received is a message WRITTEN to
+        # mqtt_logs — an ignore_topics match or a row that failed is not one.
+        # This agent publishes nothing, so messages_published stays 0.
+        self.telemetry = telemetry or loopback_telemetry.Silent(TELEMETRY_AGENT)
         self.broker = broker
         self.port = port
         self.client = exchange_bus.new_client("BareMetal_DB_Logger")
@@ -278,7 +286,8 @@ class MqttDatabaseSubscriber:
     def on_message(self, client, userdata, message):
         try:
             payload_str = message.payload.decode('utf-8')
-            self.db.log_message(message.topic, payload_str, message.qos, message.retain)
+            if self.db.log_message(message.topic, payload_str, message.qos, message.retain):
+                self.telemetry.packet_received()
         except Exception as e:
             print(f"⚠️ [DB Logging Error] {e}")
 
@@ -287,10 +296,17 @@ class MqttDatabaseSubscriber:
         self.db.prune()
         self.db.start_flusher()
         try:
-            self.client.connect(self.broker, self.port, 60)
-            self.client.loop_forever()
+            # connect_async + retry_first_connection: a broker that is down
+            # at start is retried in place (paho backoff 1 s..2 min) rather
+            # than raising out of here and costing a supervisor restart each
+            # time. Alive with nothing written reads `running` on the loopback.
+            self.client.connect_async(self.broker, self.port, 60)
+            self.client.loop_forever(retry_first_connection=True)
         except KeyboardInterrupt:
             print("\n🛑 DB Logger stopped.")
+        except Exception as e:
+            self.telemetry.fatal(f"broker {self.broker}:{self.port}: {e}")
+            raise
         finally:
             self.db.flush()
 
@@ -301,6 +317,10 @@ def main():
     parser.add_argument('--query', action='store_true', help="Query recent logs from DB")
     parser.add_argument('--broker', default=None, help="MQTT Broker host (default: config.ini [mqtt])")
     parser.add_argument('--port', type=int, default=None, help="MQTT Broker port")
+    parser.add_argument('--telemetry-port', type=int, default=None,
+                        help="With --listen: serve GET /status + /telemetry on 127.0.0.1:PORT "
+                             "(default: $APK_TELEMETRY_PORT, which the supervisor sets from "
+                             "agents.json; neither = not served)")
     args = parser.parse_args()
 
     database = MqttDatabaseManager()
@@ -311,7 +331,10 @@ def main():
             print(f"[{time.strftime('%H:%M:%S', time.localtime(t))}] {topic} ➔ {payload[:80]}")
     elif args.listen:
         host, port, _ = exchange_bus.broker_candidates(host=args.broker, port=args.port)[0]
-        sub = MqttDatabaseSubscriber(database, broker=host, port=port)
+        telemetry = loopback_telemetry.start(
+            TELEMETRY_AGENT, "MQTT bus to SQLite — the standing record",
+            exchange_bus.load_config(), port_flag=args.telemetry_port)
+        sub = MqttDatabaseSubscriber(database, broker=host, port=port, telemetry=telemetry)
         sub.run()
     else:
         print(f"✅ SQLite Database ready at: {database.database_path}")

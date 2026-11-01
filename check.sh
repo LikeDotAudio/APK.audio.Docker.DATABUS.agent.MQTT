@@ -9,7 +9,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE" || exit 2
 fail=0
-python3 -m py_compile exchange_bus.py mqtt_agent.py mqtt_db_manager.py clear-retained-status.py \
+python3 -m py_compile exchange_bus.py loopback_telemetry.py mqtt_agent.py mqtt_db_manager.py clear-retained-status.py \
     && echo "✅ py_compile" || { echo "❌ py_compile"; fail=$((fail + 1)); }
 python3 mqtt_agent.py --dry-run >/dev/null && echo "✅ mqtt_agent.py --dry-run" \
     || { echo "❌ mqtt_agent.py --dry-run"; fail=$((fail + 1)); }
