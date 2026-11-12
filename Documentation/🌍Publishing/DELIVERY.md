@@ -40,6 +40,13 @@ Smoke (`.apk.scripts/smoke.py`) checks only that HEAD is pushed — see
 - The image is rebuilt by hand; nothing rebuilds BareMetal when this repo changes.
 - The Last Will was verified by hand against a live broker (scratch namespace, `kill -9`), not by a test.
 
+## Delivered 2026-11-01
+
+From this repository's own commits (the commit message is the record):
+
+- ROAD-3452: mqtt-exchange and mqtt-store serve loopback telemetry (`3b5864d`)
+- mqtt_agent: a broker named with --broker is retried, never swapped for 127.0.0.1:1883 (`93b5698`)
+
 ## Delivered from the 2026-10-30 audit
 
 Part of the NODE.BareMetal image (agents `mqtt-exchange`, `mqtt-store`); takes effect when the owner rebuilds
