@@ -8,5 +8,6 @@ How to use it and how it is built.
 | Page | What |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture — DATABUS.agent.MQTT |
+| [INTERFACES.md](INTERFACES.md) | APK.audio.Docker.DATABUS.agent.MQTT — interfaces and deployment |
 | [SMOKE.md](SMOKE.md) | Smoke test — DATABUS.agent.MQTT |
 <!-- /wiki:index -->
