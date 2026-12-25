@@ -53,7 +53,7 @@ The database file is `mqtt_exchange.db` beside the script, or the path in `APK_M
 ## Remove old retained messages
 
 1. Run `python3 clear-retained-status.py --list`.
-2. Run it with no option to see what it would remove.
+2. Run it with no option to see the items that it will remove.
 3. Run it with `--clear` to remove the messages.
 
 CAUTION: The option `--clear` changes the retained data on the broker.
