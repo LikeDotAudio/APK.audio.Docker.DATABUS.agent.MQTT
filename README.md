@@ -1,5 +1,7 @@
 # 💾 DATABUS.agent.MQTT — the BareMetal node's MQTT exchange and SQLite store
 
+**Documentation:** [Manual](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/MANUAL.md) · [Contracts](Documentation/%F0%9F%A4%9DStandards%20and%20Protocols/CONTRACTS.md) · [Character](Documentation/%F0%9F%8F%9BPhilosophy/CHARACTER.md) · [Ideas](Documentation/%F0%9F%92%A1Notes%20and%20Ideas/DEVELOPMENT-IDEAS.md)
+
 Two Python agents that run **inside the BareMetal node container**, not in a container of their own:
 `mqtt_agent.py` publishes the node's retained heartbeat with the roster of plugins it has seen describe themselves, and `mqtt_db_manager.py --listen` records
 every bus message into a local SQLite file. There is no `Docker/` here: `NODE.BareMetal`'s Dockerfile copies

@@ -1,6 +1,6 @@
 # Architecture — DATABUS.agent.MQTT
 
-How to use it and how it works inside. Topics in full are in [CONTRACTS.md](../CONTRACTS.md).
+How to use it and how it works inside. Topics in full are in [CONTRACTS.md](../%F0%9F%A4%9DStandards%20and%20Protocols/CONTRACTS.md).
 
 ← [Wiki home](../README.md)
 
@@ -102,6 +102,8 @@ NODE.BareMetal is the one host today (`COPY ["PODS/POD.databus/DATABUS.agent.MQT
 | `check.sh` | every check below, one command |
 | `test/check-manager-config-topics.py` | writes no `/config` anywhere, no `MANAGERS` table, heartbeat only |
 | `test/check-heartbeat.py` | heartbeat shape; roster from `incoming/api`; retraction; Last Will |
+| `loopback_telemetry.py` | `GET /status` and `/telemetry` on 127.0.0.1 |
+| `test/check-loopback-telemetry.py` | both loopbacks answer; each counter counts |
 | `test/check-store-roundtrip.py` | schema, promotion, `batch_write_size`, retention, credentials — temp DB, no broker |
 
 - No CI workflow (the root CI verifies nothing on purpose); `./check.sh` is the command, run before a push.

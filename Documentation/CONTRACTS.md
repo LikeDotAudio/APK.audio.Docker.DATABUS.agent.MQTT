@@ -5,6 +5,8 @@ Part of the **APK.audio** contracts framework (`contracts/` at the APK.audio rep
 `exchange_bus.py` imports `apkaudio_contracts` (installed, or the nearest ancestor `contracts/python`) and
 takes the topic root, the `incoming`/`api` leaves and the broker-credential rule (`broker_auth`) from it.
 
+The full contract page is [🤝Standards and Protocols/CONTRACTS.md](%F0%9F%A4%9DStandards%20and%20Protocols/CONTRACTS.md).
+
 ---
 
 ## No `System/Protocols/DATABUS.agent.MQTT/…` mailbox
